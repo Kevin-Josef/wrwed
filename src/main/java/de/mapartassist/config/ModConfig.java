@@ -172,6 +172,17 @@ public class ModConfig {
     /** Pause in Sekunden, bevor derselbe Spieler erneut gemeldet wird. */
     public int alertCooldownSec = 60;
     /** Auto-RTP: Dimension im RTP-Menue (0 Overworld, 1 Nether, 2 End), Wartezeit nach Teleport und nach Fehlversuch (Sekunden). */
+    /** Spawner-Loot: je Spawner-Typ und Loot-Item 0 = zaehlen, 1 = verkaufen, 2 = in Order liefern. */
+    public Map<String, int[]> lootModes = new HashMap<>();
+    /** 0 = teuerste Order (alle), 1 = teuerste Order eines Spielers, 2 = billigste Order eines Spielers. */
+    public int lootOrderTarget = 0;
+    public String lootOrderPlayer = "";
+    /** Spawner erst leeren, wenn die Auslastung mindestens so hoch ist (Prozent). */
+    public int lootThreshold = 90;
+    /** Wie oft (Minuten) ein noch nicht voller Spawner erneut geprueft wird. */
+    public int lootIntervalMin = 15;
+    /** Statt Shift-Klick die ganze Seite droppen. */
+    public boolean lootPageDrop = false;
     /** Farben/Glow der ESPs (Standard: wie bisher). */
     public EspStyle espStyle = new EspStyle();
     public EspStyle entityEspStyle = new EspStyle();
@@ -262,6 +273,11 @@ public class ModConfig {
                 if (loaded.alertCommand == null || loaded.alertCommand.isBlank()) loaded.alertCommand = "msg";
                 loaded.alertRadius = Math.max(10, Math.min(256, loaded.alertRadius <= 0 ? 50 : loaded.alertRadius));
                 loaded.alertCooldownSec = Math.max(5, Math.min(600, loaded.alertCooldownSec <= 0 ? 60 : loaded.alertCooldownSec));
+                if (loaded.lootModes == null) loaded.lootModes = new HashMap<>();
+                if (loaded.lootOrderPlayer == null) loaded.lootOrderPlayer = "";
+                loaded.lootOrderTarget = Math.max(0, Math.min(2, loaded.lootOrderTarget));
+                loaded.lootThreshold = Math.max(10, Math.min(100, loaded.lootThreshold <= 0 ? 90 : loaded.lootThreshold));
+                loaded.lootIntervalMin = Math.max(1, Math.min(60, loaded.lootIntervalMin <= 0 ? 15 : loaded.lootIntervalMin));
                 if (loaded.espStyle == null) loaded.espStyle = new EspStyle();
                 if (loaded.entityEspStyle == null) loaded.entityEspStyle = new EspStyle();
                 if (loaded.playerEspStyle == null) {

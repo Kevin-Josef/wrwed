@@ -1,0 +1,830 @@
+package de.mapartassist.guard;
+
+import de.mapartassist.config.ModConfig;
+import de.mapartassist.macro.AutoRtp;
+import net.fabricmc.loader.api.FabricLoader;
+import net.minecraft.block.Blocks;
+import net.minecraft.client.MinecraftClient;
+import net.minecraft.client.gui.screen.ingame.HandledScreen;
+import net.minecraft.client.network.ClientPlayerEntity;
+import net.minecraft.component.DataComponentTypes;
+import net.minecraft.component.type.LoreComponent;
+import net.minecraft.entity.player.PlayerInventory;
+import net.minecraft.item.Item;
+import net.minecraft.item.ItemStack;
+import net.minecraft.registry.Registries;
+import net.minecraft.screen.slot.Slot;
+import net.minecraft.screen.slot.SlotActionType;
+import net.minecraft.text.Text;
+import net.minecraft.util.Formatting;
+import net.minecraft.util.Hand;
+import net.minecraft.util.Identifier;
+import net.minecraft.util.hit.BlockHitResult;
+import net.minecraft.util.hit.HitResult;
+import net.minecraft.util.math.BlockPos;
+import net.minecraft.util.math.Vec3d;
+import net.minecraft.world.RaycastContext;
+
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+/**
+ * Spawner-Loot: Spawner in Reichweite (auf denen man AFK steht) oeffnen, Auslastung lesen und, wenn sie voll genug
+ * sind, den Loot je Item verarbeiten:
+ *   Zaehlen    = liegen lassen
+ *   Verkaufen  = Button "Alles verkaufen" im Spawner-Menue
+ *   Order      = Items herausnehmen und per /order in eine Order liefern
+ *
+ * Die Menues der Spawner und Orders kenne ich nur von Screenshots. Beim ersten Mal wird deshalb der Inhalt der
+ * Menues nach config/mapartassist/*-dump.txt geschrieben (Namen, Items, Lore), damit man nachschaerfen kann.
+ */
+public final class SpawnerLoot {
+    private SpawnerLoot() {}
+
+    // ------------------------------------------------------------------ Spawner-Typen
+    public enum Type {
+        SKELETON("Skeleton", 6.55, new String[]{"bone", "arrow"}, new String[]{"Knochen", "Pfeile"}),
+        CREEPER("Creeper", 7.68, new String[]{"gunpowder"}, new String[]{"Pulver"}),
+        BLAZE("Blaze", 7.68, new String[]{"blaze_rod"}, new String[]{"Stäbe"}),
+        IRON_GOLEM("Golem", 19.2, new String[]{"iron_ingot"}, new String[]{"Eisen"}),
+        SPIDER("Spider", 4.8, new String[]{"string", "spider_eye"}, new String[]{"String", "Augen"}),
+        COW("Cow", 12.8, new String[]{"beef"}, new String[]{"Beef"}),
+        PIGLIN("Piglin", 4.27, new String[]{"gold_nugget", "rotten_flesh"}, new String[]{"Nuggets", "Fleisch"});
+
+        public final String label;
+        /** Stunden bis ein einzelner Spawner voll ist. */
+        public final double hours;
+        public final String[] items;
+        public final String[] names;
+
+        Type(String label, double hours, String[] items, String[] names) {
+            this.label = label;
+            this.hours = hours;
+            this.items = items;
+            this.names = names;
+        }
+
+        public Item item(int i) {
+            return Registries.ITEM.get(Identifier.of("minecraft", items[i]));
+        }
+
+        int indexOf(Item it) {
+            for (int i = 0; i < items.length; i++) if (item(i) == it) return i;
+            return -1;
+        }
+
+        static Type fromName(String raw) {
+            String n = raw.toLowerCase(Locale.ROOT);
+            if (n.contains("zombified") || n.contains("piglin") || n.contains("pigman")) return PIGLIN;
+            if (n.contains("iron golem") || n.contains("eisengolem") || n.contains("iron_golem")) return IRON_GOLEM;
+            if (n.contains("skeleton") || n.contains("skelett")) return SKELETON;
+            if (n.contains("creeper")) return CREEPER;
+            if (n.contains("blaze")) return BLAZE;
+            if (n.contains("spider") || n.contains("spinne")) return SPIDER;
+            if (n.contains("cow") || n.contains("kuh")) return COW;
+            return null;
+        }
+    }
+
+    public static final String[] MODE_NAMES = {"Zählen", "Verkaufen", "Order"};
+
+    public static int mode(Type t, int i) {
+        int[] a = ModConfig.get().lootModes.get(t.name());
+        return a != null && i < a.length ? Math.max(0, Math.min(2, a[i])) : 0;
+    }
+
+    public static void setMode(Type t, int i, int m) {
+        int[] a = ModConfig.get().lootModes.get(t.name());
+        if (a == null || a.length < t.items.length) {
+            int[] n = new int[t.items.length];
+            if (a != null) System.arraycopy(a, 0, n, 0, Math.min(a.length, n.length));
+            a = n;
+            ModConfig.get().lootModes.put(t.name(), a);
+        }
+        a[i] = m;
+    }
+
+    // ------------------------------------------------------------------ Zustand
+    private enum Ph { WAIT, OPEN, GUI_WAIT, READ, TAKE, SELL, CLOSING, ORD_CMD, ORD_LIST, ORD_AFTER, ORD_DELIVER, ORD_VERIFY }
+
+    private static final double REACH = 4.4;
+    private static final int SCAN = 5;
+
+    private static boolean running;
+    private static Ph ph = Ph.WAIT;
+    private static int timer, cool;
+    public static String status = "Aus.";
+
+    private static final Map<BlockPos, Long> nextVisit = new HashMap<>();
+    private static BlockPos target;
+    private static Vec3d aim;
+    private static Type cur;
+    private static int curStack = 1;
+    private static final List<Item> orderItems = new ArrayList<>();
+    private static boolean sellAny, takeComplete;
+    private static long pendingNext;
+    private static int lastSlot = -1, lastCount, stuck, prevSel = -1;
+
+    private static final ArrayDeque<Item> queue = new ArrayDeque<>();
+    private static Item delItem;
+    private static int delTries, beforeCount, delStage, delMoves, delStuck, delLast;
+    private static boolean dumpedSpawner, dumpedOrder, dumpedDeliver;
+    public static final Map<String, Long> delivered = new HashMap<>();
+
+    public static boolean running() { return running; }
+
+    private static void say(String msg, Formatting color) {
+        status = msg;
+        ClientPlayerEntity p = MinecraftClient.getInstance().player;
+        if (p != null) p.sendMessage(Text.literal("[Spawner-Loot] " + msg).formatted(color), false);
+    }
+
+    public static void set(MinecraftClient mc, boolean on) {
+        if (on) start(mc); else stop(mc);
+    }
+
+    public static void start(MinecraftClient mc) {
+        if (running) return;
+        if (mc.player == null || mc.world == null) {
+            status = "Du musst im Spiel sein.";
+            return;
+        }
+        running = true;
+        ph = Ph.WAIT;
+        timer = 0;
+        cool = 0;
+        nextVisit.clear();
+        queue.clear();
+        dumpedSpawner = dumpedOrder = dumpedDeliver = false;
+        say("Gestartet. Prüfe Spawner in Reichweite.", Formatting.GREEN);
+    }
+
+    public static void stop(MinecraftClient mc) {
+        if (!running) return;
+        if (mc.player != null) abort(mc.player, mc);
+        running = false;
+        say("Gestoppt.", Formatting.YELLOW);
+    }
+
+    private static void abort(ClientPlayerEntity p, MinecraftClient mc) {
+        if (screenOpen(mc, p)) p.closeHandledScreen();
+        restoreHand(p);
+        queue.clear();
+        ph = Ph.WAIT;
+        timer = 0;
+    }
+
+    private static boolean screenOpen(MinecraftClient c, ClientPlayerEntity p) {
+        return c.currentScreen instanceof HandledScreen<?> && p.currentScreenHandler != p.playerScreenHandler;
+    }
+
+    // ------------------------------------------------------------------ Hilfen: Items / Slots / Text
+    private static List<String> lore(ItemStack st) {
+        List<String> out = new ArrayList<>();
+        LoreComponent lc = st.get(DataComponentTypes.LORE);
+        if (lc != null) for (Text t : lc.lines()) out.add(t.getString());
+        return out;
+    }
+
+    private static List<Slot> topSlots(ClientPlayerEntity p) {
+        List<Slot> out = new ArrayList<>();
+        for (Slot s : p.currentScreenHandler.slots) if (!(s.inventory instanceof PlayerInventory)) out.add(s);
+        return out;
+    }
+
+    /** Der Lagerbereich: alle Menue-Slots ausser der letzten Reihe (Knoepfe). */
+    private static List<Slot> storage(ClientPlayerEntity p) {
+        List<Slot> top = topSlots(p);
+        return top.size() > 9 ? top.subList(0, top.size() - 9) : top;
+    }
+
+    private static int countItem(ClientPlayerEntity p, Item it) {
+        int n = 0;
+        for (int i = 0; i < 36; i++) {
+            ItemStack st = p.getInventory().getStack(i);
+            if (st.getItem() == it) n += st.getCount();
+        }
+        return n;
+    }
+
+    private static int freeSlots(ClientPlayerEntity p) {
+        int n = 0;
+        for (int i = 0; i < 36; i++) if (p.getInventory().getStack(i).isEmpty()) n++;
+        return n;
+    }
+
+    private static Slot firstPlayerSlotWith(ClientPlayerEntity p, Item it) {
+        for (Slot s : p.currentScreenHandler.slots) {
+            if (s.inventory instanceof PlayerInventory && s.getStack().getItem() == it) return s;
+        }
+        return null;
+    }
+
+    private static void click(MinecraftClient mc, ClientPlayerEntity p, int slotId, SlotActionType t) {
+        mc.interactionManager.clickSlot(p.currentScreenHandler.syncId, slotId, 0, t, p);
+    }
+
+    /** Knopf im Menue ueber den Namen suchen, sonst feste Position (Slot-Nummer) benutzen. */
+    private static int findButton(ClientPlayerEntity p, String regex, int fallbackId) {
+        Pattern pat = Pattern.compile(regex, Pattern.CASE_INSENSITIVE);
+        for (Slot s : topSlots(p)) {
+            ItemStack st = s.getStack();
+            if (!st.isEmpty() && pat.matcher(st.getName().getString()).find()) return s.id;
+        }
+        return fallbackId < p.currentScreenHandler.slots.size() ? fallbackId : -1;
+    }
+
+    private static String itemArg(Item it) {
+        return Registries.ITEM.getId(it).getPath();
+    }
+
+    // ------------------------------------------------------------------ Spawner-Kopf lesen
+    private record Head(Type type, String name, int stack, int page, int pages, int util, List<String> lore) {}
+
+    private static final Pattern P_STACK = Pattern.compile("^\\s*(\\d+)\\s*x", Pattern.CASE_INSENSITIVE);
+    private static final Pattern P_PAGE = Pattern.compile("(?:seite|page)\\s*(\\d+)\\s*/\\s*(\\d+)", Pattern.CASE_INSENSITIVE);
+    private static final Pattern P_UTIL = Pattern.compile("auslastung\\D*(\\d+)\\s*%", Pattern.CASE_INSENSITIVE);
+
+    private static Head readHead(ClientPlayerEntity p) {
+        for (Slot s : topSlots(p)) {
+            ItemStack st = s.getStack();
+            if (st.isEmpty()) continue;
+            List<String> lore = lore(st);
+            String joined = String.join("\n", lore);
+            if (!joined.toLowerCase(Locale.ROOT).contains("auslastung")) continue;
+            String name = st.getName().getString();
+            int stack = 1, page = 1, pages = 1, util = -1;
+            Matcher m = P_STACK.matcher(name);
+            if (m.find()) stack = Integer.parseInt(m.group(1));
+            m = P_PAGE.matcher(name);
+            if (m.find()) {
+                page = Integer.parseInt(m.group(1));
+                pages = Integer.parseInt(m.group(2));
+            }
+            m = P_UTIL.matcher(joined);
+            if (m.find()) util = Integer.parseInt(m.group(1));
+            return new Head(Type.fromName(name), name, stack, page, pages, util, lore);
+        }
+        return null;
+    }
+
+    // ------------------------------------------------------------------ Order-Preise lesen
+    private static final Pattern P_PRICE = Pattern.compile("\\$\\s*([0-9][0-9.,]*)\\s*([kKmMbB])?");
+
+    static double parsePrice(ItemStack st) {
+        List<String> lines = lore(st);
+        String pick = null;
+        for (String l : lines) {
+            if (!l.contains("$")) continue;
+            String low = l.toLowerCase(Locale.ROOT);
+            if (low.contains("pro") || low.contains("each") || low.contains("per ") || low.contains("stück")
+                    || low.contains("stueck") || low.contains("/")) {
+                pick = l;
+                break;
+            }
+            if (pick == null) pick = l;
+        }
+        if (pick == null) return Double.NaN;
+        Matcher m = P_PRICE.matcher(pick);
+        if (!m.find()) return Double.NaN;
+        String num = m.group(1);
+        int lastDot = num.lastIndexOf('.'), lastComma = num.lastIndexOf(',');
+        if (lastDot >= 0 && lastComma >= 0) {
+            boolean commaDecimal = lastComma > lastDot;
+            num = commaDecimal ? num.replace(".", "").replace(',', '.') : num.replace(",", "");
+        } else if (lastComma >= 0) {
+            num = num.length() - lastComma - 1 <= 2 ? num.replace(',', '.') : num.replace(",", "");
+        } else if (lastDot >= 0 && num.indexOf('.') != lastDot) {
+            num = num.replace(".", "");
+        }
+        try {
+            double v = Double.parseDouble(num);
+            String suf = m.group(2);
+            if (suf != null) {
+                switch (suf.toLowerCase(Locale.ROOT)) {
+                    case "k" -> v *= 1e3;
+                    case "m" -> v *= 1e6;
+                    case "b" -> v *= 1e9;
+                    default -> { }
+                }
+            }
+            return v;
+        } catch (NumberFormatException e) {
+            return Double.NaN;
+        }
+    }
+
+    /** Passende Order im Order-Menue: exakt das Item (Bone != Bone Block), teuerste oder billigste. */
+    private static Slot pickOrder(ClientPlayerEntity p, Item it, int targetMode) {
+        Slot best = null, first = null;
+        double bestPrice = Double.NaN;
+        for (Slot s : storage(p)) {
+            ItemStack st = s.getStack();
+            if (st.isEmpty() || st.getItem() != it) continue;
+            if (first == null) first = s;
+            double price = parsePrice(st);
+            if (Double.isNaN(price)) continue;
+            boolean cheapest = targetMode == 2;
+            if (best == null || (cheapest ? price < bestPrice : price > bestPrice)) {
+                best = s;
+                bestPrice = price;
+            }
+        }
+        return best != null ? best : first;
+    }
+
+    private static Slot findConfirm(ClientPlayerEntity p) {
+        Pattern name = Pattern.compile("bestätig|bestaetig|confirm|abgeben|liefer|deliver|fertig|annehmen|accept|ok\\b",
+                Pattern.CASE_INSENSITIVE);
+        String[] ids = {"lime_stained_glass_pane", "lime_concrete", "lime_dye", "emerald_block", "emerald", "green_wool"};
+        for (Slot s : topSlots(p)) {
+            ItemStack st = s.getStack();
+            if (!st.isEmpty() && name.matcher(st.getName().getString()).find()) return s;
+        }
+        for (Slot s : topSlots(p)) {
+            ItemStack st = s.getStack();
+            if (st.isEmpty()) continue;
+            String id = Registries.ITEM.getId(st.getItem()).getPath();
+            for (String i : ids) if (i.equals(id)) return s;
+        }
+        return null;
+    }
+
+    // ------------------------------------------------------------------ Hand / Zielen
+    private static void prepareHand(ClientPlayerEntity p) {
+        prevSel = -1;
+        if (p.getMainHandStack().isEmpty()) return;
+        for (int i = 0; i < 9; i++) {
+            if (p.getInventory().getStack(i).isEmpty()) { // leere Hand: es kann nichts versehentlich platziert werden
+                prevSel = p.getInventory().getSelectedSlot();
+                p.getInventory().setSelectedSlot(i);
+                return;
+            }
+        }
+    }
+
+    private static void restoreHand(ClientPlayerEntity p) {
+        if (prevSel >= 0 && p != null) p.getInventory().setSelectedSlot(prevSel);
+        prevSel = -1;
+    }
+
+    private static BlockHitResult rayHit(MinecraftClient mc, ClientPlayerEntity p, Vec3d pt, BlockPos pos) {
+        Vec3d eye = p.getEyePos();
+        Vec3d dir = pt.subtract(eye);
+        double len = dir.length();
+        if (len < 1.0e-3) return null;
+        Vec3d end = eye.add(dir.multiply((len + 0.5) / len));
+        BlockHitResult hit = mc.world.raycast(new RaycastContext(eye, end,
+                RaycastContext.ShapeType.OUTLINE, RaycastContext.FluidHandling.NONE, p));
+        return hit.getType() == HitResult.Type.BLOCK && hit.getBlockPos().equals(pos) ? hit : null;
+    }
+
+    private static void postpone(BlockPos pos, long ms) {
+        if (pos != null) nextVisit.put(pos, System.currentTimeMillis() + ms);
+    }
+
+    private static void dump(MinecraftClient mc, ClientPlayerEntity p, String file) {
+        List<String> lines = new ArrayList<>();
+        lines.add("Titel: " + (mc.currentScreen == null ? "?" : mc.currentScreen.getTitle().getString()));
+        for (Slot s : topSlots(p)) {
+            ItemStack st = s.getStack();
+            if (st.isEmpty()) {
+                lines.add("slot " + s.id + ": (leer)");
+                continue;
+            }
+            lines.add("slot " + s.id + ": " + Registries.ITEM.getId(st.getItem()) + " x" + st.getCount()
+                    + " | " + st.getName().getString() + " | " + String.join(" ¦ ", lore(st)));
+        }
+        try {
+            Path f = FabricLoader.getInstance().getConfigDir().resolve("mapartassist").resolve(file);
+            Files.createDirectories(f.getParent());
+            Files.write(f, lines);
+        } catch (Exception ignored) {
+        }
+    }
+
+    // ------------------------------------------------------------------ Tick
+    public static void tick(MinecraftClient mc) {
+        if (!running) return;
+        ClientPlayerEntity p = mc.player;
+        if (p == null || mc.world == null || mc.interactionManager == null || mc.getNetworkHandler() == null) {
+            running = false;
+            status = "Gestoppt (nicht mehr im Spiel).";
+            return;
+        }
+        if (SpawnerGuard.active() || AutoRtp.running()) {
+            if (ph != Ph.WAIT) abort(p, mc);
+            status = "Pausiert (Spawner-Schutz/Auto-RTP aktiv).";
+            return;
+        }
+        timer++;
+        if (cool > 0) {
+            cool--;
+            return;
+        }
+        ModConfig cfg = ModConfig.get();
+
+        switch (ph) {
+            case WAIT -> {
+                if (timer < 20) return; // einmal pro Sekunde schauen
+                timer = 0;
+                if (mc.currentScreen != null) return;
+                long now = System.currentTimeMillis();
+                Vec3d eye = p.getEyePos();
+                BlockPos base = p.getBlockPos();
+                BlockPos best = null;
+                Vec3d bestAim = null;
+                double bd = Double.MAX_VALUE;
+                boolean any = false;
+                long soon = Long.MAX_VALUE;
+                for (BlockPos pos : BlockPos.iterate(base.add(-SCAN, -SCAN, -SCAN), base.add(SCAN, SCAN, SCAN))) {
+                    if (!mc.world.getBlockState(pos).isOf(Blocks.SPAWNER)) continue;
+                    double d = eye.squaredDistanceTo(Vec3d.ofCenter(pos));
+                    if (d > REACH * REACH) continue;
+                    any = true;
+                    BlockPos ip = pos.toImmutable();
+                    long nv = nextVisit.getOrDefault(ip, 0L);
+                    if (nv > now) {
+                        soon = Math.min(soon, nv);
+                        continue;
+                    }
+                    if (d >= bd) continue;
+                    Vec3d a = SpawnerGuard.findAim(mc, p, ip);
+                    if (a == null) continue;
+                    bd = d;
+                    best = ip;
+                    bestAim = a;
+                }
+                if (best != null) {
+                    target = best;
+                    aim = bestAim;
+                    ph = Ph.OPEN;
+                    timer = 0;
+                    return;
+                }
+                if (!any) status = "Keine Spawner in Reichweite.";
+                else if (soon == Long.MAX_VALUE) status = "Warte auf freie Sicht auf einen Spawner ...";
+                else status = "Nächster Besuch in " + Math.max(1, (soon - now) / 60000) + " min.";
+            }
+            case OPEN -> {
+                if (mc.currentScreen != null) {
+                    ph = Ph.WAIT;
+                    timer = 0;
+                    return;
+                }
+                if (timer == 1) {
+                    prepareHand(p);
+                    SpawnerGuard.lookAt(p, aim);
+                    return;
+                }
+                if (timer < 4) return;
+                BlockHitResult hit = rayHit(mc, p, aim, target);
+                if (hit == null) {
+                    postpone(target, 60_000);
+                    restoreHand(p);
+                    ph = Ph.WAIT;
+                    timer = 0;
+                    return;
+                }
+                mc.interactionManager.interactBlock(p, Hand.MAIN_HAND, hit);
+                p.swingHand(Hand.MAIN_HAND);
+                ph = Ph.GUI_WAIT;
+                timer = 0;
+                status = "Öffne Spawner ...";
+            }
+            case GUI_WAIT -> {
+                if (screenOpen(mc, p)) {
+                    if (timer >= 4) {
+                        ph = Ph.READ;
+                        timer = 0;
+                    }
+                } else if (timer > 40) {
+                    status = "Spawner ließ sich nicht öffnen.";
+                    postpone(target, 60_000);
+                    restoreHand(p);
+                    ph = Ph.WAIT;
+                    timer = 0;
+                }
+            }
+            case READ -> {
+                orderItems.clear();
+                sellAny = false;
+                Head h = readHead(p);
+                if (!dumpedSpawner) {
+                    dumpedSpawner = true;
+                    dump(mc, p, "spawner-dump.txt");
+                }
+                if (h == null) {
+                    status = "Kein Spawner-Menü erkannt (siehe spawner-dump.txt).";
+                    pendingNext = 10 * 60_000L;
+                    ph = Ph.CLOSING;
+                    timer = 0;
+                    return;
+                }
+                cur = h.type();
+                curStack = Math.max(1, h.stack());
+                if (cur == null) {
+                    status = "Unbekannter Spawner-Typ: " + h.name();
+                    pendingNext = 10 * 60_000L;
+                    ph = Ph.CLOSING;
+                    timer = 0;
+                    return;
+                }
+                long interval = Math.max(1, cfg.lootIntervalMin) * 60_000L;
+                if (h.util() >= 0 && h.util() < cfg.lootThreshold) {
+                    status = cur.label + ": " + h.util() + " % - noch nicht voll genug (ab " + cfg.lootThreshold + " %).";
+                    pendingNext = interval;
+                    ph = Ph.CLOSING;
+                    timer = 0;
+                    return;
+                }
+                for (int i = 0; i < cur.items.length; i++) {
+                    int m = mode(cur, i);
+                    if (m == 2) orderItems.add(cur.item(i));
+                    else if (m == 1) sellAny = true;
+                }
+                if (orderItems.isEmpty() && !sellAny) {
+                    status = cur.label + " " + h.util() + " %: alles auf Zählen, nichts zu tun.";
+                    pendingNext = interval;
+                    ph = Ph.CLOSING;
+                    timer = 0;
+                    return;
+                }
+                takeComplete = true;
+                lastSlot = -1;
+                stuck = 0;
+                status = cur.label + " " + h.util() + " %: leere Spawner ...";
+                ph = orderItems.isEmpty() ? Ph.SELL : Ph.TAKE;
+                timer = 0;
+            }
+            case TAKE -> takeTick(mc, p, cfg);
+            case SELL -> {
+                int id = findButton(p, "verkauf|sell", 36);
+                if (id >= 0) click(mc, p, id, SlotActionType.PICKUP);
+                status = cur.label + ": alles verkauft.";
+                cool = 10;
+                finishVisit(false);
+            }
+            case CLOSING -> {
+                if (screenOpen(mc, p)) p.closeHandledScreen();
+                restoreHand(p);
+                postpone(target, pendingNext);
+                queue.clear();
+                for (Item it : orderItems) if (countItem(p, it) > 0) queue.add(it);
+                delTries = 0;
+                ph = queue.isEmpty() ? Ph.WAIT : Ph.ORD_CMD;
+                timer = 0;
+            }
+            case ORD_CMD -> {
+                if (mc.currentScreen != null) {
+                    if (screenOpen(mc, p)) p.closeHandledScreen();
+                    return;
+                }
+                delItem = queue.peekFirst();
+                if (delItem == null) {
+                    ph = Ph.WAIT;
+                    timer = 0;
+                    return;
+                }
+                if (countItem(p, delItem) <= 0) {
+                    queue.pollFirst();
+                    delTries = 0;
+                    return;
+                }
+                String arg = cfg.lootOrderTarget == 0 ? itemArg(delItem) : cfg.lootOrderPlayer.trim();
+                if (arg.isEmpty()) {
+                    queue.clear();
+                    say("Kein Spielername für die Order eingestellt.", Formatting.RED);
+                    ph = Ph.WAIT;
+                    timer = 0;
+                    return;
+                }
+                p.networkHandler.sendChatCommand("order " + arg);
+                ph = Ph.ORD_LIST;
+                timer = 0;
+                status = "/order " + arg;
+            }
+            case ORD_LIST -> {
+                if (!screenOpen(mc, p)) {
+                    if (timer > 60) failOrder(mc, p, "Order-Menü ging nicht auf");
+                    return;
+                }
+                if (timer < 8) return; // Inhalt laedt nach
+                if (!dumpedOrder) {
+                    dumpedOrder = true;
+                    dump(mc, p, "order-dump.txt");
+                }
+                Slot best = pickOrder(p, delItem, cfg.lootOrderTarget);
+                if (best == null) {
+                    failOrder(mc, p, "Keine passende Order für " + delItem.getName().getString() + " gefunden");
+                    return;
+                }
+                beforeCount = countItem(p, delItem);
+                click(mc, p, best.id, SlotActionType.PICKUP);
+                status = "Order gewählt, liefere " + delItem.getName().getString() + " ...";
+                ph = Ph.ORD_AFTER;
+                timer = 0;
+            }
+            case ORD_AFTER -> {
+                if (timer < 6) return;
+                if (countItem(p, delItem) < beforeCount) { // schon automatisch geliefert
+                    if (screenOpen(mc, p)) p.closeHandledScreen();
+                    delivered(p, beforeCount - countItem(p, delItem));
+                    return;
+                }
+                if (screenOpen(mc, p)) {
+                    if (!dumpedDeliver) {
+                        dumpedDeliver = true;
+                        dump(mc, p, "order-deliver-dump.txt");
+                    }
+                    ph = Ph.ORD_DELIVER;
+                    timer = 0;
+                    delStage = 0;
+                    delMoves = 0;
+                    delStuck = 0;
+                    delLast = -1;
+                } else if (timer > 30) {
+                    failOrder(mc, p, "Nach dem Klick auf die Order passierte nichts");
+                }
+            }
+            case ORD_DELIVER -> {
+                if (!screenOpen(mc, p)) {
+                    ph = Ph.ORD_VERIFY;
+                    timer = 0;
+                    return;
+                }
+                if (delStage == 0) { // Items in das Liefer-Menue schieben
+                    int c = countItem(p, delItem);
+                    delStuck = c == delLast ? delStuck + 1 : 0;
+                    delLast = c;
+                    Slot inv = firstPlayerSlotWith(p, delItem);
+                    if (inv == null || delStuck >= 4 || ++delMoves > 40) {
+                        delStage = 1;
+                        timer = 0;
+                        return;
+                    }
+                    click(mc, p, inv.id, SlotActionType.QUICK_MOVE);
+                    cool = 2;
+                } else if (delStage == 1) {
+                    if (timer < 4) return;
+                    Slot conf = findConfirm(p);
+                    if (conf != null) {
+                        click(mc, p, conf.id, SlotActionType.PICKUP);
+                        cool = 6;
+                    }
+                    delStage = 2;
+                    timer = 0;
+                } else if (timer > 10) {
+                    ph = Ph.ORD_VERIFY;
+                    timer = 0;
+                }
+            }
+            case ORD_VERIFY -> {
+                if (timer < 10) return;
+                if (screenOpen(mc, p)) p.closeHandledScreen();
+                int now = countItem(p, delItem);
+                if (now < beforeCount) delivered(p, beforeCount - now);
+                else failOrder(mc, p, "Liefern hat nicht geklappt (siehe order-deliver-dump.txt)");
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ Herausnehmen
+    private static boolean pageHasLaterItems(ClientPlayerEntity p, int maxIdx) {
+        for (Slot s : storage(p)) {
+            ItemStack st = s.getStack();
+            if (!st.isEmpty() && cur.indexOf(st.getItem()) > maxIdx) return true;
+        }
+        return false;
+    }
+
+    private static void takeTick(MinecraftClient mc, ClientPlayerEntity p, ModConfig cfg) {
+        if (timer > 600) { // 30 s
+            finishTake(false, "Zeitlimit beim Leeren");
+            return;
+        }
+        if (!screenOpen(mc, p)) {
+            finishTake(false, "Menü wurde geschlossen");
+            return;
+        }
+        int free = freeSlots(p);
+        int maxIdx = -1;
+        for (Item it : orderItems) maxIdx = Math.max(maxIdx, cur.indexOf(it));
+
+        List<Slot> orderSlots = new ArrayList<>();
+        int nonEmpty = 0;
+        for (Slot s : storage(p)) {
+            ItemStack st = s.getStack();
+            if (st.isEmpty()) continue;
+            nonEmpty++;
+            if (orderItems.contains(st.getItem())) orderSlots.add(s);
+        }
+
+        // Variante "Seite droppen": nur wenn auf der Seite ausschliesslich Order-Items liegen und alles ins Inventar passt
+        if (cfg.lootPageDrop && nonEmpty > 0 && orderSlots.size() == nonEmpty && nonEmpty <= free) {
+            int id = findButton(p, "dropp|drop", 44);
+            if (id >= 0) {
+                click(mc, p, id, SlotActionType.PICKUP);
+                cool = 30; // Items einsammeln lassen
+                return;
+            }
+        }
+
+        if (free == 0 && !orderSlots.isEmpty()) {
+            finishTake(false, "Inventar voll - liefere erst ab");
+            return;
+        }
+        if (!orderSlots.isEmpty()) {
+            Slot s = orderSlots.get(0);
+            ItemStack st = s.getStack();
+            if (s.id == lastSlot && st.getCount() == lastCount) {
+                if (++stuck >= 4) {
+                    finishTake(false, "Shift-Klick im Spawner-Menü wirkt nicht (Seiten-Droppen in den Einstellungen probieren)");
+                    return;
+                }
+            } else {
+                lastSlot = s.id;
+                lastCount = st.getCount();
+                stuck = 0;
+            }
+            click(mc, p, s.id, SlotActionType.QUICK_MOVE);
+            cool = 2;
+            return;
+        }
+
+        // Auf dieser Seite ist nichts (mehr) von den Order-Items
+        Head h = readHead(p);
+        if (h == null || h.page() >= h.pages() || pageHasLaterItems(p, maxIdx)) {
+            finishTake(true, null);
+            return;
+        }
+        int next = findButton(p, "näch|naech|next|weiter", 41);
+        if (next < 0) {
+            finishTake(true, null);
+            return;
+        }
+        click(mc, p, next, SlotActionType.PICKUP);
+        lastSlot = -1;
+        stuck = 0;
+        cool = 8;
+    }
+
+    private static void finishTake(boolean complete, String msg) {
+        takeComplete = complete;
+        if (msg != null) say(msg, Formatting.YELLOW);
+        // Verkaufen nur, wenn nichts mehr zum Ordern im Spawner liegt (sonst wuerde "Alles verkaufen" es mitverkaufen)
+        if (sellAny && complete) {
+            ph = Ph.SELL;
+            timer = 0;
+        } else {
+            finishVisit(false);
+        }
+    }
+
+    /** Spawner schliessen und naechsten Besuch planen. */
+    private static void finishVisit(boolean notFull) {
+        long interval = Math.max(1, ModConfig.get().lootIntervalMin) * 60_000L;
+        if (takeComplete) {
+            // Nach dem Leeren dauert es mindestens einen Teil der Fuellzeit (mehr Stacks = schneller)
+            long afterEmpty = (long) (0.5 * cur.hours * 3_600_000.0 / curStack);
+            pendingNext = Math.max(interval, afterEmpty);
+        } else {
+            pendingNext = 5_000; // nicht fertig geworden (z. B. Inventar voll): nach dem Abliefern gleich weiter
+        }
+        ph = Ph.CLOSING;
+        timer = 0;
+    }
+
+    // ------------------------------------------------------------------ Liefern
+    private static void delivered(ClientPlayerEntity p, int n) {
+        String key = itemArg(delItem);
+        delivered.merge(key, (long) n, Long::sum);
+        say(n + "x " + delItem.getName().getString() + " in Order geliefert (gesamt "
+                + delivered.get(key) + ").", Formatting.GREEN);
+        if (countItem(p, delItem) > 0 && ++delTries < 6) {
+            ph = Ph.ORD_CMD; // Order evtl. voll: naechste Order derselben Auswahl
+        } else {
+            queue.pollFirst();
+            delTries = 0;
+            ph = queue.isEmpty() ? Ph.WAIT : Ph.ORD_CMD;
+        }
+        timer = 0;
+    }
+
+    private static void failOrder(MinecraftClient mc, ClientPlayerEntity p, String why) {
+        say(why, Formatting.RED);
+        if (screenOpen(mc, p)) p.closeHandledScreen();
+        queue.pollFirst();
+        delTries = 0;
+        ph = queue.isEmpty() ? Ph.WAIT : Ph.ORD_CMD;
+        timer = 0;
+    }
+}

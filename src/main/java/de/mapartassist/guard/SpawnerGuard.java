@@ -471,7 +471,7 @@ public final class SpawnerGuard {
     }
 
     /** Trifft ein Strahl vom Auge zu diesem Punkt als erstes den Zielblock (und ist er in Reichweite)? */
-    private static boolean hitsTarget(MinecraftClient client, ClientPlayerEntity p, Vec3d pt, BlockPos target) {
+    static boolean hitsTarget(MinecraftClient client, ClientPlayerEntity p, Vec3d pt, BlockPos target) {
         Vec3d eye = p.getEyePos();
         Vec3d dir = pt.subtract(eye);
         double len = dir.length();
@@ -484,7 +484,7 @@ public final class SpawnerGuard {
     }
 
     /** Sucht auf allen sechs Seiten des Blocks einen Punkt mit freier Sicht (Gitter je Seite). */
-    private static Vec3d findAim(MinecraftClient client, ClientPlayerEntity p, BlockPos pos) {
+    static Vec3d findAim(MinecraftClient client, ClientPlayerEntity p, BlockPos pos) {
         Vec3d center = Vec3d.ofCenter(pos);
         Vec3d eye = p.getEyePos();
         Vec3d best = null;
@@ -540,7 +540,7 @@ public final class SpawnerGuard {
         return n;
     }
 
-    private static void lookAt(ClientPlayerEntity p, Vec3d t) {
+    static void lookAt(ClientPlayerEntity p, Vec3d t) {
         Vec3d e = p.getEyePos();
         double dx = t.x - e.x, dy = t.y - e.y, dz = t.z - e.z;
         double h = Math.sqrt(dx * dx + dz * dz);

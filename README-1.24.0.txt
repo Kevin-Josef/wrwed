@@ -45,3 +45,21 @@ ESP-FARBEN UND GLOW (neues Palette-Symbol oben rechts, Extras > ESP-Farben)
   Farbfeld + Hex + Voreinstellungen, "Standard" stellt die bisherigen Farben wieder her.
 - Ohne "Eigene Farbe" bleiben die bisherigen Standardfarben (Bloecke/Entities je nach Typ, Spieler rot).
 - Glow: an/aus und Breite 1-12 px, wirkt auf Umriss, Tracer und Punkte der jeweiligen ESP.
+
+SPAWNER-LOOT (neues Truhen-Symbol oben rechts, Makros > Spawner-Loot, Befehl /spawnerloot [stop])
+- Prueft die Spawner in Reichweite (4,4 Bloecke, dort stehst du AFK), oeffnet sie per Rechtsklick, liest Typ,
+  Stackzahl und "Auslastung" aus dem Kopf-Item und leert nur Spawner ab der eingestellten Auslastung (Standard 90 %).
+- Je Spawner-Typ und Loot-Item einstellbar: Zaehlen (liegen lassen) / Verkaufen ("Alles verkaufen"-Knopf) /
+  Order (Items herausnehmen, /order <item> oeffnen, Order waehlen, liefern).
+  Typen: Skeleton (Knochen, Pfeile), Creeper (Pulver), Blaze (Staebe), Golem (Eisen), Spider (String, Augen),
+  Cow (Beef), Piglin (Nuggets, Fleisch). Fuellzeiten (6,55 / 7,68 / 7,68 / 19,2 / 4,8 / 12,8 / 4,27 h) stehen im Menue
+  und bestimmen, wann ein geleerter Spawner wieder besucht wird (mindestens "Erneut pruefen nach").
+- Reihenfolge je Besuch: erst Order-Items herausnehmen (Seitenweise, hoert auf, sobald spaetere Loot-Typen kommen),
+  dann "Alles verkaufen" (nur wenn nichts zum Ordern mehr im Spawner liegt), dann Spawner schliessen und liefern.
+- Order-Ziel: teuerste Order aller Spieler (/order <item>), oder teuerste/billigste Order eines Spielers
+  (/order <Spielername>). Es wird exakt das Item genommen (Bone != Bone Block).
+- Entnahme: Shift-Klick auf die Stacks (Standard) oder "Seite droppen" (nur wenn alle Stacks der Seite ins Inventar passen).
+- Pausiert, solange Spawner-Schutz oder Auto-RTP aktiv ist. Bei vollem Inventar wird erst geliefert, dann geht es weiter.
+- UNGEPRUEFT/GERATEN: Preis-Format der Orders, das Liefer-Menue nach dem Klick auf eine Order und der Bestaetigen-Knopf.
+  Beim ersten Mal werden die Menues nach config/mapartassist/spawner-dump.txt, order-dump.txt und
+  order-deliver-dump.txt geschrieben. Bitte schicken, falls etwas nicht passt.

@@ -14,6 +14,7 @@ import de.mapartassist.macro.SellMacro;
 import de.mapartassist.config.ModConfig;
 import de.mapartassist.gui.MenuScreen;
 import de.mapartassist.guard.SpawnerGuard;
+import de.mapartassist.guard.SpawnerLoot;
 import de.mapartassist.alert.PlayerAlert;
 import de.mapartassist.hud.ItemHud;
 import de.mapartassist.esp.PlayerEsp;
@@ -139,6 +140,7 @@ public class MapArtAssistClient implements ClientModInitializer {
         ClientTickEvents.END_CLIENT_TICK.register(AutoRepair::tick);
         ClientTickEvents.END_CLIENT_TICK.register(CombatLock::check);
         ClientTickEvents.END_CLIENT_TICK.register(SpawnerGuard::tick);
+        ClientTickEvents.END_CLIENT_TICK.register(SpawnerLoot::tick);
         ClientTickEvents.END_CLIENT_TICK.register(BlockEsp::tick);
         ClientTickEvents.END_CLIENT_TICK.register(PlayerAlert::tick);
         ClientTickEvents.END_CLIENT_TICK.register(TotemSwap::tick);
@@ -166,6 +168,12 @@ public class MapArtAssistClient implements ClientModInitializer {
                         .then(ClientCommandManager.literal("end").executes(c -> {
                             ModConfig.get().rtpDimension = 2; ModConfig.save();
                             AutoRtp.start(MinecraftClient.getInstance()); return 1; }))));
+        // /spawnerloot = Spawner-Loot starten, /spawnerloot stop = stoppen
+        ClientCommandRegistrationCallback.EVENT.register((dispatcher, registryAccess) ->
+                dispatcher.register(ClientCommandManager.literal("spawnerloot")
+                        .executes(c -> { SpawnerLoot.start(MinecraftClient.getInstance()); return 1; })
+                        .then(ClientCommandManager.literal("stop").executes(c -> {
+                            SpawnerLoot.stop(MinecraftClient.getInstance()); return 1; }))));
         // /ahmacro = Auktions-Makro (bewusst NICHT /ah, damit /ah und /ah sell des Servers normal funktionieren)
         ClientCommandRegistrationCallback.EVENT.register((dispatcher, registryAccess) ->
                 dispatcher.register(ClientCommandManager.literal("ahmacro")

@@ -11,6 +11,7 @@ import de.mapartassist.litematica.SchematicProgress;
 import de.mapartassist.macro.AfkGuard;
 import de.mapartassist.macro.AutoRtp;
 import de.mapartassist.config.EspStyle;
+import de.mapartassist.guard.SpawnerLoot;
 import de.mapartassist.macro.AutoRepair;
 import de.mapartassist.macro.MovementRecorder;
 import de.mapartassist.macro.SellMacro;
@@ -75,6 +76,7 @@ public class MenuScreen extends Screen {
         ESP("Extras", "Block-ESP"),
         RTP("Extras", "Auto-RTP"),
         ESPSTYLE("Extras", "ESP-Farben"),
+        LOOT("Makros", "Spawner-Loot"),
         ALERT("Spieler", "Spieler-Alarm"),
         ITEMS("Spieler", "Item-Anzeige"),
         PESP("Spieler", "Spieler-ESP"),
@@ -313,6 +315,11 @@ public class MenuScreen extends Screen {
                     ctx.fill(x + 3, ky[i], x + w - 3, ky[i] + 1, lc);
                     ctx.fill(kx[i], ky[i] - 1, kx[i] + 3, ky[i] + 2, sel ? 0xFFFFFFFF : acc);
                 }
+            } else if (kind == 5) {
+                // Truhe (Spawner-Loot)
+                outline(ctx, x + 3, y + 5, 12, 9, lc);
+                ctx.fill(x + 3, y + 8, x + 15, y + 9, lc);
+                ctx.fill(x + 8, y + 8, x + 10, y + 11, sel ? 0xFFFFFFFF : acc);
             } else if (kind == 4) {
                 // Farbpalette (ESP-Farben)
                 ctx.fill(x + 4, y + 4, x + 9, y + 9, 0xFFFF5555);
@@ -891,6 +898,8 @@ public class MenuScreen extends Screen {
         titleField = null;
         fields.clear();
 
+        controls.add(new IconBtn(left + W - 138, top + 12, 5, "Spawner-Loot", () -> activeTab == Tab.LOOT || SpawnerLoot.running(), () ->
+                openTab(activeTab == Tab.LOOT ? Tab.HOME : Tab.LOOT)));
         controls.add(new IconBtn(left + W - 116, top + 12, 4, "ESP-Farben", () -> activeTab == Tab.ESPSTYLE, () -> {
             if (activeTab != Tab.ESPSTYLE) styleTarget = activeTab == Tab.PESP ? 2 : (activeTab == Tab.ESP && espEntityMode ? 1 : styleTarget);
             openTab(activeTab == Tab.ESPSTYLE ? Tab.HOME : Tab.ESPSTYLE);
@@ -931,6 +940,7 @@ public class MenuScreen extends Screen {
             case PESP -> buildPlayerEsp();
             case RTP -> buildRtp();
             case ESPSTYLE -> buildEspStyle();
+            case LOOT -> buildLoot();
             case TOTEM -> buildTotem();
         }
     }
@@ -1553,6 +1563,53 @@ public class MenuScreen extends Screen {
         drawWrapped(ctx, "Gilt für die gewählte ESP (" + (styleTarget == 1 ? "Entities" : styleTarget == 2 ? "Spieler" : "Blöcke")
                 + "). Ohne eigene Farbe bleiben die bisherigen Farben. Tracer ohne eigene Farbe = Umrissfarbe.",
                 gx, cy + 100, gw, 0xFF777783);
+    }
+
+    private void buildLoot() {
+        ModConfig cfg = ModConfig.get();
+        SpawnerLoot.Type[] types = SpawnerLoot.Type.values();
+        for (int i = 0; i < types.length; i++) {
+            final SpawnerLoot.Type t = types[i];
+            int y = cy + 20 + i * 24;
+            for (int k = 0; k < t.items.length; k++) {
+                final int idx = k;
+                controls.add(new Btn(cx + 92 + k * 100, y, 98, 20,
+                        () -> t.names[idx] + ": " + SpawnerLoot.MODE_NAMES[SpawnerLoot.mode(t, idx)],
+                        () -> {
+                            SpawnerLoot.setMode(t, idx, (SpawnerLoot.mode(t, idx) + 1) % 3);
+                            ModConfig.save();
+                        }));
+            }
+        }
+
+        int gx = cx + 312, gw = cw - 302 - 20;
+        controls.add(new Tog(gx - 6, cy + 20, gw + 12, "Loot-Makro läuft",
+                () -> SpawnerLoot.running(), v -> SpawnerLoot.set(client, v)));
+        String[] tn = {"Teuerste Order (alle)", "Spieler: teuerste", "Spieler: billigste"};
+        controls.add(new Btn(gx, cy + 46, gw, 18, () -> tn[cfg.lootOrderTarget],
+                () -> { cfg.lootOrderTarget = (cfg.lootOrderTarget + 1) % 3; ModConfig.save(); }));
+        TextFieldWidget pf = addField(new TextFieldWidget(textRenderer, gx, cy + 68, gw, 18, Text.literal("Spielername")));
+        pf.setMaxLength(16);
+        pf.setText(cfg.lootOrderPlayer);
+        pf.setChangedListener(t -> cfg.lootOrderPlayer = t.trim());
+        controls.add(new Sld(gx, cy + 94, gw, "Leeren ab Auslastung", " %", 10, 100,
+                () -> Math.max(10, Math.min(100, cfg.lootThreshold)), v -> cfg.lootThreshold = v));
+        controls.add(new Sld(gx, cy + 124, gw, "Erneut prüfen nach", " min", 1, 60,
+                () -> Math.max(1, Math.min(60, cfg.lootIntervalMin)), v -> cfg.lootIntervalMin = v));
+        controls.add(new Btn(gx, cy + 156, gw, 18,
+                () -> cfg.lootPageDrop ? "Entnahme: Seite droppen" : "Entnahme: Shift-Klick",
+                () -> { cfg.lootPageDrop = !cfg.lootPageDrop; ModConfig.save(); }));
+    }
+
+    private void renderLoot(DrawContext ctx) {
+        SpawnerLoot.Type[] types = SpawnerLoot.Type.values();
+        for (int i = 0; i < types.length; i++) {
+            int y = cy + 20 + i * 24;
+            text(ctx, types[i].label, cx + 10, y + 3, 0xFFDDDDE6);
+            text(ctx, String.format("%.1f h", types[i].hours).replace('.', ','), cx + 10, y + 12, 0xFF777783);
+        }
+        String st = SpawnerLoot.status;
+        text(ctx, st == null ? "" : shorten(st, 95), cx, top + H - 24, 0xFFFFD866);
     }
 
     private void buildRtp() {
@@ -2457,6 +2514,10 @@ public class MenuScreen extends Screen {
             }
             case PESP -> card(ctx, cx, cy - 4, cw, 194, "Spieler-ESP (Umrisse durch Wände)");
             case RTP -> card(ctx, cx, cy - 4, cw, 194, "Auto-RTP (/rtp, bis ein Spieler in Reichweite ist)");
+            case LOOT -> {
+                card(ctx, cx, cy - 4, 296, 194, "Was passiert mit dem Loot?");
+                card(ctx, cx + 302, cy - 4, cw - 302, 194, "Order & Zeiten");
+            }
             case ESPSTYLE -> {
                 card(ctx, cx, cy - 4, 284, 194, "Farbe");
                 card(ctx, cx + 294, cy - 4, cw - 294, 194, "Leuchten (Glow)");
@@ -2503,6 +2564,7 @@ public class MenuScreen extends Screen {
             case ALERT -> renderAlert(ctx);
             case RTP -> renderRtp(ctx);
             case ESPSTYLE -> renderEspStyle(ctx);
+            case LOOT -> renderLoot(ctx);
             case ITEMS -> renderItems(ctx);
         }
     }
@@ -2529,6 +2591,7 @@ public class MenuScreen extends Screen {
         if (c.espEnabled) on.add("Block-ESP");
         if (AuctionMacro.running()) on.add("Auktions-Makro");
         if (AutoRtp.running()) on.add("Auto-RTP");
+        if (SpawnerLoot.running()) on.add("Spawner-Loot");
         if (MovementRecorder.state == MovementRecorder.State.PLAYING) on.add("Recorder");
         text(ctx, on.isEmpty() ? "Nichts aktiv." : "Aktiv: " + String.join(", ", on),
                 left + 14, top + H - 24, on.isEmpty() ? 0xFF777783 : 0xFF66DD99);
