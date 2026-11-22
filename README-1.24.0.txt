@@ -63,3 +63,14 @@ SPAWNER-LOOT (neues Truhen-Symbol oben rechts, Makros > Spawner-Loot, Befehl /sp
 - UNGEPRUEFT/GERATEN: Preis-Format der Orders, das Liefer-Menue nach dem Klick auf eine Order und der Bestaetigen-Knopf.
   Beim ersten Mal werden die Menues nach config/mapartassist/spawner-dump.txt, order-dump.txt und
   order-deliver-dump.txt geschrieben. Bitte schicken, falls etwas nicht passt.
+
+SPAWNER-LOOT UEBERARBEITET
+- Entnahme-Standard ist jetzt "Seite droppen" (der Shift-Klick wird im Spawner-Menue vermutlich blockiert; deshalb
+  ist er nur noch die Alternative und wird fuer gemischte Seiten genutzt). Es werden nur Seiten gedroppt, auf denen
+  ausschliesslich Items liegen, die raus sollen; dafuer muessen genug freie Inventar-Slots da sein
+  (Meldung nennt "x noetig, y frei").
+- Verkaufen = Items herausnehmen und mit dem normalen /sell-Makro verkaufen (die Items kommen automatisch in dessen
+  Filterliste). Der Knopf "Alles verkaufen" im Spawner wird nicht mehr benutzt.
+- Ein Spawner, der angefangen wurde, wird beim naechsten Besuch zu Ende geleert, egal wie die Auslastung dann ist.
+- Chat/Status zeigen jetzt, was passiert (Typ, Auslastung, Plan) und woran es scheitert.
+- Neuer Knopf "Alle Spawner jetzt pruefen".

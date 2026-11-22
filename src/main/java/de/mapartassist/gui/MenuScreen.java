@@ -1596,9 +1596,10 @@ public class MenuScreen extends Screen {
                 () -> Math.max(10, Math.min(100, cfg.lootThreshold)), v -> cfg.lootThreshold = v));
         controls.add(new Sld(gx, cy + 124, gw, "Erneut prüfen nach", " min", 1, 60,
                 () -> Math.max(1, Math.min(60, cfg.lootIntervalMin)), v -> cfg.lootIntervalMin = v));
-        controls.add(new Btn(gx, cy + 156, gw, 18,
-                () -> cfg.lootPageDrop ? "Entnahme: Seite droppen" : "Entnahme: Shift-Klick",
-                () -> { cfg.lootPageDrop = !cfg.lootPageDrop; ModConfig.save(); }));
+        controls.add(new Btn(gx, cy + 152, gw, 16,
+                () -> cfg.lootTakeMode == 0 ? "Entnahme: Seite droppen" : "Entnahme: Shift-Klick",
+                () -> { cfg.lootTakeMode = (cfg.lootTakeMode + 1) % 2; ModConfig.save(); }));
+        controls.add(new Btn(gx, cy + 172, gw, 14, () -> "Alle Spawner jetzt prüfen", SpawnerLoot::visitNow));
     }
 
     private void renderLoot(DrawContext ctx) {

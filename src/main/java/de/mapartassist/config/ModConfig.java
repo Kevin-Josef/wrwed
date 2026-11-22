@@ -181,8 +181,8 @@ public class ModConfig {
     public int lootThreshold = 90;
     /** Wie oft (Minuten) ein noch nicht voller Spawner erneut geprueft wird. */
     public int lootIntervalMin = 15;
-    /** Statt Shift-Klick die ganze Seite droppen. */
-    public boolean lootPageDrop = false;
+    /** Entnahme aus dem Spawner: 0 = ganze Seite droppen, 1 = Shift-Klick auf die Stacks. */
+    public int lootTakeMode = 0;
     /** Farben/Glow der ESPs (Standard: wie bisher). */
     public EspStyle espStyle = new EspStyle();
     public EspStyle entityEspStyle = new EspStyle();
@@ -276,6 +276,7 @@ public class ModConfig {
                 if (loaded.lootModes == null) loaded.lootModes = new HashMap<>();
                 if (loaded.lootOrderPlayer == null) loaded.lootOrderPlayer = "";
                 loaded.lootOrderTarget = Math.max(0, Math.min(2, loaded.lootOrderTarget));
+                loaded.lootTakeMode = Math.max(0, Math.min(1, loaded.lootTakeMode));
                 loaded.lootThreshold = Math.max(10, Math.min(100, loaded.lootThreshold <= 0 ? 90 : loaded.lootThreshold));
                 loaded.lootIntervalMin = Math.max(1, Math.min(60, loaded.lootIntervalMin <= 0 ? 15 : loaded.lootIntervalMin));
                 if (loaded.espStyle == null) loaded.espStyle = new EspStyle();

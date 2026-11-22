@@ -2,6 +2,7 @@ package de.mapartassist.guard;
 
 import de.mapartassist.config.ModConfig;
 import de.mapartassist.macro.AutoRtp;
+import de.mapartassist.macro.SellMacro;
 import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.block.Blocks;
 import net.minecraft.client.MinecraftClient;
@@ -30,9 +31,11 @@ import java.nio.file.Path;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -40,8 +43,9 @@ import java.util.regex.Pattern;
  * Spawner-Loot: Spawner in Reichweite (auf denen man AFK steht) oeffnen, Auslastung lesen und, wenn sie voll genug
  * sind, den Loot je Item verarbeiten:
  *   Zaehlen    = liegen lassen
- *   Verkaufen  = Button "Alles verkaufen" im Spawner-Menue
+ *   Verkaufen  = Items herausnehmen und mit dem normalen /sell-Makro verkaufen
  *   Order      = Items herausnehmen und per /order in eine Order liefern
+ * Herausnehmen: Seite droppen (Standard) oder Shift-Klick.
  *
  * Die Menues der Spawner und Orders kenne ich nur von Screenshots. Beim ersten Mal wird deshalb der Inhalt der
  * Menues nach config/mapartassist/*-dump.txt geschrieben (Namen, Items, Lore), damit man nachschaerfen kann.
@@ -113,7 +117,7 @@ public final class SpawnerLoot {
     }
 
     // ------------------------------------------------------------------ Zustand
-    private enum Ph { WAIT, OPEN, GUI_WAIT, READ, TAKE, SELL, CLOSING, ORD_CMD, ORD_LIST, ORD_AFTER, ORD_DELIVER, ORD_VERIFY }
+    private enum Ph { WAIT, OPEN, GUI_WAIT, READ, TAKE, CLOSING, ORD_CMD, ORD_LIST, ORD_AFTER, ORD_DELIVER, ORD_VERIFY, SELL_START, SELL_WAIT }
 
     private static final double REACH = 4.4;
     private static final int SCAN = 5;
@@ -129,7 +133,11 @@ public final class SpawnerLoot {
     private static Type cur;
     private static int curStack = 1;
     private static final List<Item> orderItems = new ArrayList<>();
-    private static boolean sellAny, takeComplete;
+    private static final List<Item> sellItems = new ArrayList<>();
+    /** Spawner, die noch nicht fertig geleert sind: beim naechsten Besuch egal welche Auslastung weitermachen. */
+    private static final Set<BlockPos> emptying = new HashSet<>();
+    private static boolean takeComplete, sellPending, quickBroken;
+    private static int lastDropSig = -1, dropFail, drops;
     private static long pendingNext;
     private static int lastSlot = -1, lastCount, stuck, prevSel = -1;
 
@@ -140,6 +148,20 @@ public final class SpawnerLoot {
     public static final Map<String, Long> delivered = new HashMap<>();
 
     public static boolean running() { return running; }
+
+    /** Alle Spawner sofort wieder pruefen (Wartezeiten vergessen). */
+    public static void visitNow() {
+        nextVisit.clear();
+        status = "Alle Spawner werden gleich geprüft.";
+    }
+
+    private static boolean isExtract(Item it) {
+        return orderItems.contains(it) || sellItems.contains(it);
+    }
+
+    private static Ph afterQueue() {
+        return queue.isEmpty() ? (sellPending ? Ph.SELL_START : Ph.WAIT) : Ph.ORD_CMD;
+    }
 
     private static void say(String msg, Formatting color) {
         status = msg;
@@ -162,7 +184,9 @@ public final class SpawnerLoot {
         timer = 0;
         cool = 0;
         nextVisit.clear();
+        emptying.clear();
         queue.clear();
+        sellPending = false;
         dumpedSpawner = dumpedOrder = dumpedDeliver = false;
         say("Gestartet. Prüfe Spawner in Reichweite.", Formatting.GREEN);
     }
@@ -516,7 +540,7 @@ public final class SpawnerLoot {
             }
             case READ -> {
                 orderItems.clear();
-                sellAny = false;
+                sellItems.clear();
                 Head h = readHead(p);
                 if (!dumpedSpawner) {
                     dumpedSpawner = true;
@@ -539,49 +563,85 @@ public final class SpawnerLoot {
                     return;
                 }
                 long interval = Math.max(1, cfg.lootIntervalMin) * 60_000L;
-                if (h.util() >= 0 && h.util() < cfg.lootThreshold) {
+                boolean cont = emptying.contains(target); // schon angefangen: zu Ende leeren, egal wie voll
+                if (!cont && h.util() >= 0 && h.util() < cfg.lootThreshold) {
                     status = cur.label + ": " + h.util() + " % - noch nicht voll genug (ab " + cfg.lootThreshold + " %).";
                     pendingNext = interval;
                     ph = Ph.CLOSING;
                     timer = 0;
                     return;
                 }
+                StringBuilder plan = new StringBuilder();
                 for (int i = 0; i < cur.items.length; i++) {
                     int m = mode(cur, i);
                     if (m == 2) orderItems.add(cur.item(i));
-                    else if (m == 1) sellAny = true;
+                    else if (m == 1) sellItems.add(cur.item(i));
+                    if (m > 0) plan.append(plan.length() > 0 ? ", " : "").append(cur.names[i]).append("=").append(MODE_NAMES[m]);
                 }
-                if (orderItems.isEmpty() && !sellAny) {
+                if (orderItems.isEmpty() && sellItems.isEmpty()) {
                     status = cur.label + " " + h.util() + " %: alles auf Zählen, nichts zu tun.";
+                    emptying.remove(target);
                     pendingNext = interval;
                     ph = Ph.CLOSING;
                     timer = 0;
                     return;
                 }
+                say(cur.label + " " + h.util() + " %: leere (" + plan + ") ...", Formatting.AQUA);
                 takeComplete = true;
                 lastSlot = -1;
                 stuck = 0;
-                status = cur.label + " " + h.util() + " %: leere Spawner ...";
-                ph = orderItems.isEmpty() ? Ph.SELL : Ph.TAKE;
+                lastDropSig = -1;
+                dropFail = 0;
+                drops = 0;
+                ph = Ph.TAKE;
                 timer = 0;
             }
             case TAKE -> takeTick(mc, p, cfg);
-            case SELL -> {
-                int id = findButton(p, "verkauf|sell", 36);
-                if (id >= 0) click(mc, p, id, SlotActionType.PICKUP);
-                status = cur.label + ": alles verkauft.";
-                cool = 10;
-                finishVisit(false);
-            }
             case CLOSING -> {
                 if (screenOpen(mc, p)) p.closeHandledScreen();
                 restoreHand(p);
                 postpone(target, pendingNext);
                 queue.clear();
                 for (Item it : orderItems) if (countItem(p, it) > 0) queue.add(it);
+                sellPending = false;
+                for (Item it : sellItems) if (countItem(p, it) > 0) sellPending = true;
                 delTries = 0;
-                ph = queue.isEmpty() ? Ph.WAIT : Ph.ORD_CMD;
+                ph = afterQueue();
                 timer = 0;
+            }
+            case SELL_START -> {
+                if (mc.currentScreen != null) {
+                    if (screenOpen(mc, p)) p.closeHandledScreen();
+                    return;
+                }
+                if (SellMacro.running()) return;
+                boolean changed = false;
+                for (Item it : sellItems) { // die Loot-Items kommen in die Filterliste des Verkaufs-Makros
+                    String id = Registries.ITEM.getId(it).toString();
+                    if (!cfg.cellItems.contains(id)) {
+                        cfg.cellItems.add(id);
+                        changed = true;
+                    }
+                }
+                if (changed) ModConfig.save();
+                SellMacro.start(true);
+                if (SellMacro.running()) {
+                    status = "Verkaufe Loot (/sell) ...";
+                    ph = Ph.SELL_WAIT;
+                } else {
+                    sellPending = false;
+                    say("Verkaufs-Makro konnte nicht starten.", Formatting.YELLOW);
+                    ph = Ph.WAIT;
+                }
+                timer = 0;
+            }
+            case SELL_WAIT -> {
+                if (!SellMacro.running() || timer > 3600) {
+                    sellPending = false;
+                    status = "Loot verkauft.";
+                    ph = Ph.WAIT;
+                    timer = 0;
+                }
             }
             case ORD_CMD -> {
                 if (mc.currentScreen != null) {
@@ -590,7 +650,7 @@ public final class SpawnerLoot {
                 }
                 delItem = queue.peekFirst();
                 if (delItem == null) {
-                    ph = Ph.WAIT;
+                    ph = afterQueue();
                     timer = 0;
                     return;
                 }
@@ -603,7 +663,7 @@ public final class SpawnerLoot {
                 if (arg.isEmpty()) {
                     queue.clear();
                     say("Kein Spielername für die Order eingestellt.", Formatting.RED);
-                    ph = Ph.WAIT;
+                    ph = afterQueue();
                     timer = 0;
                     return;
                 }
@@ -707,7 +767,7 @@ public final class SpawnerLoot {
     }
 
     private static void takeTick(MinecraftClient mc, ClientPlayerEntity p, ModConfig cfg) {
-        if (timer > 600) { // 30 s
+        if (timer > 900) { // 45 s
             finishTake(false, "Zeitlimit beim Leeren");
             return;
         }
@@ -718,79 +778,102 @@ public final class SpawnerLoot {
         int free = freeSlots(p);
         int maxIdx = -1;
         for (Item it : orderItems) maxIdx = Math.max(maxIdx, cur.indexOf(it));
+        for (Item it : sellItems) maxIdx = Math.max(maxIdx, cur.indexOf(it));
 
-        List<Slot> orderSlots = new ArrayList<>();
-        int nonEmpty = 0;
+        List<Slot> ex = new ArrayList<>();
+        int nonEmpty = 0, sig = 0;
         for (Slot s : storage(p)) {
             ItemStack st = s.getStack();
             if (st.isEmpty()) continue;
             nonEmpty++;
-            if (orderItems.contains(st.getItem())) orderSlots.add(s);
+            sig += st.getCount() + s.id;
+            if (isExtract(st.getItem())) ex.add(s);
         }
 
-        // Variante "Seite droppen": nur wenn auf der Seite ausschliesslich Order-Items liegen und alles ins Inventar passt
-        if (cfg.lootPageDrop && nonEmpty > 0 && orderSlots.size() == nonEmpty && nonEmpty <= free) {
-            int id = findButton(p, "dropp|drop", 44);
-            if (id >= 0) {
-                click(mc, p, id, SlotActionType.PICKUP);
-                cool = 30; // Items einsammeln lassen
+        if (ex.isEmpty()) {
+            // Auf dieser Seite ist nichts (mehr) von den Items, die raus sollen: naechste Seite oder fertig
+            Head h = readHead(p);
+            if (h == null || h.page() >= h.pages() || pageHasLaterItems(p, maxIdx)) {
+                finishTake(true, null);
                 return;
             }
-        }
-
-        if (free == 0 && !orderSlots.isEmpty()) {
-            finishTake(false, "Inventar voll - liefere erst ab");
+            int next = findButton(p, "näch|naech|next|weiter", 41);
+            if (next < 0) {
+                finishTake(true, null);
+                return;
+            }
+            click(mc, p, next, SlotActionType.PICKUP);
+            lastSlot = -1;
+            stuck = 0;
+            cool = 8;
             return;
         }
-        if (!orderSlots.isEmpty()) {
-            Slot s = orderSlots.get(0);
-            ItemStack st = s.getStack();
-            if (s.id == lastSlot && st.getCount() == lastCount) {
-                if (++stuck >= 4) {
-                    finishTake(false, "Shift-Klick im Spawner-Menü wirkt nicht (Seiten-Droppen in den Einstellungen probieren)");
+
+        boolean pure = ex.size() == nonEmpty;
+        if (cfg.lootTakeMode == 0 && pure) {
+            // Ganze Seite droppen: nur Seiten, auf denen ausschliesslich rauszunehmende Items liegen
+            if (sig == lastDropSig) {
+                if (++dropFail >= 2) {
+                    finishTake(false, "Seite droppen wirkt nicht (siehe spawner-dump.txt)");
                     return;
                 }
             } else {
-                lastSlot = s.id;
-                lastCount = st.getCount();
-                stuck = 0;
+                dropFail = 0;
             }
-            click(mc, p, s.id, SlotActionType.QUICK_MOVE);
-            cool = 2;
+            if (free < nonEmpty) {
+                finishTake(false, "Zu wenig freie Slots zum Droppen: " + nonEmpty + " nötig, " + free + " frei");
+                return;
+            }
+            int id = findButton(p, "dropp|drop", 44);
+            if (id < 0) {
+                finishTake(false, "Drop-Knopf im Spawner-Menü nicht gefunden");
+                return;
+            }
+            lastDropSig = sig;
+            drops++;
+            status = cur.label + ": Seite gedroppt (" + drops + ") ...";
+            click(mc, p, id, SlotActionType.PICKUP);
+            cool = 30; // Items einsammeln lassen
             return;
         }
 
-        // Auf dieser Seite ist nichts (mehr) von den Order-Items
-        Head h = readHead(p);
-        if (h == null || h.page() >= h.pages() || pageHasLaterItems(p, maxIdx)) {
-            finishTake(true, null);
+        // Shift-Klick: im Shift-Modus immer, im Drop-Modus nur fuer gemischte Seiten
+        if (quickBroken) {
+            finishTake(cfg.lootTakeMode == 0, cfg.lootTakeMode == 0
+                    ? "Gemischte Seite bleibt im Spawner (Shift-Klick geht dort nicht)"
+                    : "Shift-Klick im Spawner-Menü wirkt nicht (Entnahme: Seite droppen wählen)");
             return;
         }
-        int next = findButton(p, "näch|naech|next|weiter", 41);
-        if (next < 0) {
-            finishTake(true, null);
+        if (free == 0) {
+            finishTake(false, "Inventar voll - liefere erst ab");
             return;
         }
-        click(mc, p, next, SlotActionType.PICKUP);
-        lastSlot = -1;
-        stuck = 0;
-        cool = 8;
+        Slot s = ex.get(0);
+        ItemStack st = s.getStack();
+        if (s.id == lastSlot && st.getCount() == lastCount) {
+            if (++stuck >= 4) {
+                quickBroken = true;
+                return;
+            }
+        } else {
+            lastSlot = s.id;
+            lastCount = st.getCount();
+            stuck = 0;
+        }
+        click(mc, p, s.id, SlotActionType.QUICK_MOVE);
+        cool = 2;
     }
 
     private static void finishTake(boolean complete, String msg) {
         takeComplete = complete;
-        if (msg != null) say(msg, Formatting.YELLOW);
-        // Verkaufen nur, wenn nichts mehr zum Ordern im Spawner liegt (sonst wuerde "Alles verkaufen" es mitverkaufen)
-        if (sellAny && complete) {
-            ph = Ph.SELL;
-            timer = 0;
-        } else {
-            finishVisit(false);
-        }
+        if (msg != null) say(msg, complete ? Formatting.YELLOW : Formatting.RED);
+        if (complete) emptying.remove(target); else emptying.add(target);
+        finishVisit();
+        if (drops > 0) cool = 25; // Gedropptes noch einsammeln lassen, bevor das Menue schliesst
     }
 
     /** Spawner schliessen und naechsten Besuch planen. */
-    private static void finishVisit(boolean notFull) {
+    private static void finishVisit() {
         long interval = Math.max(1, ModConfig.get().lootIntervalMin) * 60_000L;
         if (takeComplete) {
             // Nach dem Leeren dauert es mindestens einen Teil der Fuellzeit (mehr Stacks = schneller)
@@ -814,7 +897,7 @@ public final class SpawnerLoot {
         } else {
             queue.pollFirst();
             delTries = 0;
-            ph = queue.isEmpty() ? Ph.WAIT : Ph.ORD_CMD;
+            ph = afterQueue();
         }
         timer = 0;
     }
@@ -824,7 +907,7 @@ public final class SpawnerLoot {
         if (screenOpen(mc, p)) p.closeHandledScreen();
         queue.pollFirst();
         delTries = 0;
-        ph = queue.isEmpty() ? Ph.WAIT : Ph.ORD_CMD;
+        ph = afterQueue();
         timer = 0;
     }
 }
