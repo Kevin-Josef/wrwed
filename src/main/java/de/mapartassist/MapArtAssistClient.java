@@ -7,6 +7,7 @@ import de.mapartassist.esp.BlockEsp;
 import de.mapartassist.litematica.SchematicProgress;
 import de.mapartassist.macro.AfkGuard;
 import de.mapartassist.macro.AutoRtp;
+import de.mapartassist.macro.ElytraTweaks;
 import de.mapartassist.mini.Minimi;
 import de.mapartassist.macro.AutoRepair;
 import de.mapartassist.macro.MovementRecorder;
@@ -128,6 +129,7 @@ public class MapArtAssistClient implements ClientModInitializer {
         ClientTickEvents.START_CLIENT_TICK.register(this::guardClick);
         ClientTickEvents.START_CLIENT_TICK.register(MovementRecorder::tickStart);
         ClientTickEvents.START_CLIENT_TICK.register(Freecam::tickStart);
+        ClientTickEvents.START_CLIENT_TICK.register(ElytraTweaks::tickStart);
         ClientTickEvents.END_CLIENT_TICK.register(MovementRecorder::tickEnd);
         ClientTickEvents.END_CLIENT_TICK.register(Freecam::tickEnd);
         ClientTickEvents.END_CLIENT_TICK.register(mc -> SchematicProgress.tick(mc, tickCounter));

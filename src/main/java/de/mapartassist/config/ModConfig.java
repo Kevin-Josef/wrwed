@@ -172,6 +172,8 @@ public class ModConfig {
     /** Pause in Sekunden, bevor derselbe Spieler erneut gemeldet wird. */
     public int alertCooldownSec = 60;
     /** Auto-RTP: Dimension im RTP-Menue (0 Overworld, 1 Nether, 2 End), Wartezeit nach Teleport und nach Fehlversuch (Sekunden). */
+    /** Elytra: W-Taste in der Luft ohne Wirkung (am Boden normal). */
+    public boolean elytraNoForward = false;
     /** Spawner-Loot: je Spawner-Typ und Loot-Item 0 = zaehlen, 1 = verkaufen, 2 = in Order liefern. */
     public Map<String, int[]> lootModes = new HashMap<>();
     /** 0 = teuerste Order (alle), 1 = teuerste Order eines Spielers, 2 = billigste Order eines Spielers. */

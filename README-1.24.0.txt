@@ -74,3 +74,8 @@ SPAWNER-LOOT UEBERARBEITET
 - Ein Spawner, der angefangen wurde, wird beim naechsten Besuch zu Ende geleert, egal wie die Auslastung dann ist.
 - Chat/Status zeigen jetzt, was passiert (Typ, Auslastung, Plan) und woran es scheitert.
 - Neuer Knopf "Alle Spawner jetzt pruefen".
+
+ELYTRA (neues Fluegel-Symbol oben rechts, Extras > Elytra)
+- "W in der Luft sperren": Mit angelegter Elytra und in der Luft hat W keine Wirkung, am Boden laeuft man normal.
+  Gilt nicht im Wasser/Lava, an Leitern und im Creative-Flug. Standard: aus (Schalter im Elytra-Tab).
+- Wird W beim Landen noch gehalten, zaehlt es sofort wieder.

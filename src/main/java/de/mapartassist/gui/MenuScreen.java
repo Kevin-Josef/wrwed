@@ -12,6 +12,7 @@ import de.mapartassist.macro.AfkGuard;
 import de.mapartassist.macro.AutoRtp;
 import de.mapartassist.config.EspStyle;
 import de.mapartassist.guard.SpawnerLoot;
+import de.mapartassist.macro.ElytraTweaks;
 import de.mapartassist.macro.AutoRepair;
 import de.mapartassist.macro.MovementRecorder;
 import de.mapartassist.macro.SellMacro;
@@ -77,6 +78,7 @@ public class MenuScreen extends Screen {
         RTP("Extras", "Auto-RTP"),
         ESPSTYLE("Extras", "ESP-Farben"),
         LOOT("Makros", "Spawner-Loot"),
+        ELYTRA("Extras", "Elytra"),
         ALERT("Spieler", "Spieler-Alarm"),
         ITEMS("Spieler", "Item-Anzeige"),
         PESP("Spieler", "Spieler-ESP"),
@@ -315,6 +317,13 @@ public class MenuScreen extends Screen {
                     ctx.fill(x + 3, ky[i], x + w - 3, ky[i] + 1, lc);
                     ctx.fill(kx[i], ky[i] - 1, kx[i] + 3, ky[i] + 2, sel ? 0xFFFFFFFF : acc);
                 }
+            } else if (kind == 6) {
+                // Fluegel (Elytra)
+                for (int i = 0; i < 5; i++) {
+                    ctx.fill(x + 3 + i, y + 5 + i, x + 9, y + 6 + i, lc);
+                    ctx.fill(x + 15 - i, y + 5 + i, x + 9, y + 6 + i, lc);
+                }
+                ctx.fill(x + 8, y + 5, x + 10, y + 13, sel ? 0xFFFFFFFF : acc);
             } else if (kind == 5) {
                 // Truhe (Spawner-Loot)
                 outline(ctx, x + 3, y + 5, 12, 9, lc);
@@ -898,6 +907,8 @@ public class MenuScreen extends Screen {
         titleField = null;
         fields.clear();
 
+        controls.add(new IconBtn(left + W - 160, top + 12, 6, "Elytra", () -> activeTab == Tab.ELYTRA || ModConfig.get().elytraNoForward, () ->
+                openTab(activeTab == Tab.ELYTRA ? Tab.HOME : Tab.ELYTRA)));
         controls.add(new IconBtn(left + W - 138, top + 12, 5, "Spawner-Loot", () -> activeTab == Tab.LOOT || SpawnerLoot.running(), () ->
                 openTab(activeTab == Tab.LOOT ? Tab.HOME : Tab.LOOT)));
         controls.add(new IconBtn(left + W - 116, top + 12, 4, "ESP-Farben", () -> activeTab == Tab.ESPSTYLE, () -> {
@@ -941,6 +952,7 @@ public class MenuScreen extends Screen {
             case RTP -> buildRtp();
             case ESPSTYLE -> buildEspStyle();
             case LOOT -> buildLoot();
+            case ELYTRA -> buildElytra();
             case TOTEM -> buildTotem();
         }
     }
@@ -1563,6 +1575,20 @@ public class MenuScreen extends Screen {
         drawWrapped(ctx, "Gilt für die gewählte ESP (" + (styleTarget == 1 ? "Entities" : styleTarget == 2 ? "Spieler" : "Blöcke")
                 + "). Ohne eigene Farbe bleiben die bisherigen Farben. Tracer ohne eigene Farbe = Umrissfarbe.",
                 gx, cy + 100, gw, 0xFF777783);
+    }
+
+    private void buildElytra() {
+        ModConfig cfg = ModConfig.get();
+        controls.add(new Tog(cx + 6, cy + 20, cw - 12, "W in der Luft sperren (nur mit Elytra)",
+                () -> cfg.elytraNoForward, v -> { cfg.elytraNoForward = v; ModConfig.save(); }));
+    }
+
+    private void renderElytra(DrawContext ctx) {
+        drawWrapped(ctx, "Mit angelegter Elytra hat die W-Taste in der Luft keine Wirkung. Am Boden läufst du ganz normal. Im Wasser, an Leitern und im Creative-Flug ändert sich nichts.",
+                cx + 12, cy + 52, cw - 24, 0xFF777783);
+        boolean air = client != null && client.player != null && ElytraTweaks.airborneWithElytra(client.player);
+        text(ctx, air ? "Gerade: Elytra + in der Luft" : "Gerade: nicht in der Luft mit Elytra", cx + 12, cy + 96,
+                air ? 0xFF7CE38B : 0xFF777783);
     }
 
     private void buildLoot() {
@@ -2515,6 +2541,7 @@ public class MenuScreen extends Screen {
             }
             case PESP -> card(ctx, cx, cy - 4, cw, 194, "Spieler-ESP (Umrisse durch Wände)");
             case RTP -> card(ctx, cx, cy - 4, cw, 194, "Auto-RTP (/rtp, bis ein Spieler in Reichweite ist)");
+            case ELYTRA -> card(ctx, cx, cy - 4, cw, 120, "Elytra");
             case LOOT -> {
                 card(ctx, cx, cy - 4, 296, 194, "Was passiert mit dem Loot?");
                 card(ctx, cx + 302, cy - 4, cw - 302, 194, "Order & Zeiten");
@@ -2566,6 +2593,7 @@ public class MenuScreen extends Screen {
             case RTP -> renderRtp(ctx);
             case ESPSTYLE -> renderEspStyle(ctx);
             case LOOT -> renderLoot(ctx);
+            case ELYTRA -> renderElytra(ctx);
             case ITEMS -> renderItems(ctx);
         }
     }
