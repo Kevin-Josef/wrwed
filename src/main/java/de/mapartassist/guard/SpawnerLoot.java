@@ -116,6 +116,80 @@ public final class SpawnerLoot {
         a[i] = m;
     }
 
+    // ------------------------------------------------------------------ Einstellungen je Spawner
+    public static String keyOf(BlockPos p) {
+        return p.getX() + "," + p.getY() + "," + p.getZ();
+    }
+
+    public static ModConfig.SpawnerCfg cfgOf(String key) {
+        return ModConfig.get().lootSpawners.get(key);
+    }
+
+    public static Type typeOf(ModConfig.SpawnerCfg c) {
+        if (c == null || c.type == null || c.type.isEmpty()) return null;
+        try {
+            return Type.valueOf(c.type);
+        } catch (IllegalArgumentException e) {
+            return null;
+        }
+    }
+
+    /** Kopiert die Standard-Einstellungen (Typ-Tabelle + globale Order/Schwelle) in die Einzel-Einstellung. */
+    public static void copyDefaults(ModConfig.SpawnerCfg c, Type t) {
+        ModConfig g = ModConfig.get();
+        c.modes = new int[t == null ? 0 : t.items.length];
+        for (int i = 0; i < c.modes.length; i++) c.modes[i] = mode(t, i);
+        c.orderTarget = g.lootOrderTarget;
+        c.orderPlayer = g.lootOrderPlayer == null ? "" : g.lootOrderPlayer;
+        c.threshold = g.lootThreshold;
+    }
+
+    /** Legt den Spawner in der Liste an (falls neu) und merkt sich den Typ. */
+    private static void register(BlockPos pos, Type t) {
+        String k = keyOf(pos);
+        ModConfig.SpawnerCfg c = cfgOf(k);
+        boolean changed = false;
+        if (c == null) {
+            c = new ModConfig.SpawnerCfg();
+            ModConfig.get().lootSpawners.put(k, c);
+            changed = true;
+        }
+        String tn = t == null ? "" : t.name();
+        if (t != null && !tn.equals(c.type)) {
+            c.type = tn;
+            if (c.modes.length != t.items.length) copyDefaults(c, t);
+            changed = true;
+        }
+        if (changed) ModConfig.save();
+    }
+
+    /** Spawner in Reichweite in die Liste aufnehmen (Typ ist erst nach dem ersten Oeffnen bekannt). */
+    public static int scanNearby(MinecraftClient mc) {
+        if (mc.player == null || mc.world == null) return 0;
+        BlockPos base = mc.player.getBlockPos();
+        Vec3d eye = mc.player.getEyePos();
+        int n = 0;
+        for (BlockPos pos : BlockPos.iterate(base.add(-SCAN, -SCAN, -SCAN), base.add(SCAN, SCAN, SCAN))) {
+            if (!mc.world.getBlockState(pos).isOf(Blocks.SPAWNER)) continue;
+            if (eye.squaredDistanceTo(Vec3d.ofCenter(pos)) > REACH * REACH) continue;
+            if (cfgOf(keyOf(pos)) == null) {
+                register(pos.toImmutable(), null);
+                n++;
+            }
+        }
+        return n;
+    }
+
+    /** Modus eines Loot-Items fuer genau diesen Spawner (eigene Einstellung, sonst Typ-Standard). */
+    private static int modeFor(String key, Type t, int i) {
+        ModConfig.SpawnerCfg c = cfgOf(key);
+        if (c != null && c.own && c.modes != null && i < c.modes.length) return Math.max(0, Math.min(2, c.modes[i]));
+        return mode(t, i);
+    }
+
+    /** Letzte Meldung je Spawner (nur Laufzeit, fuer die Liste). */
+    public static final Map<String, String> lastInfo = new HashMap<>();
+
     // ------------------------------------------------------------------ Zustand
     private enum Ph { WAIT, OPEN, GUI_WAIT, READ, TAKE, CLOSING, ORD_CMD, ORD_LIST, ORD_AFTER, ORD_DELIVER, ORD_VERIFY, SELL_START, SELL_WAIT }
 
@@ -136,8 +210,16 @@ public final class SpawnerLoot {
     private static final List<Item> sellItems = new ArrayList<>();
     /** Spawner, die noch nicht fertig geleert sind: beim naechsten Besuch egal welche Auslastung weitermachen. */
     private static final Set<BlockPos> emptying = new HashSet<>();
-    private static boolean takeComplete, sellPending, quickBroken;
+    private static boolean takeComplete, sellPending, dropBroken;
+    /** Entnahme per Klick: 0 = Shift-Klick, 1 = aufnehmen und ins Inventar legen. */
+    private static int clickMethod;
     private static int lastDropSig = -1, dropFail, drops;
+    /** Einstellungen des gerade besuchten Spawners (werden beim Lesen des Menues gesetzt). */
+    private static int vTarget, vThreshold = 90;
+    private static String vPlayer = "";
+    /** "Alle Spawner jetzt pruefen": jeder Spawner wird einmal geleert, egal wie voll er ist. */
+    private static boolean force;
+    private static final Set<BlockPos> forced = new HashSet<>();
     private static long pendingNext;
     private static int lastSlot = -1, lastCount, stuck, prevSel = -1;
 
@@ -151,8 +233,13 @@ public final class SpawnerLoot {
 
     /** Alle Spawner sofort wieder pruefen (Wartezeiten vergessen). */
     public static void visitNow() {
+        MinecraftClient mc = MinecraftClient.getInstance();
         nextVisit.clear();
-        status = "Alle Spawner werden gleich geprüft.";
+        forced.clear();
+        emptying.clear();
+        force = true;
+        if (!running) start(mc);
+        status = "Alle Spawner werden jetzt einmal geleert (egal wie voll).";
     }
 
     private static boolean isExtract(Item it) {
@@ -165,6 +252,7 @@ public final class SpawnerLoot {
 
     private static void say(String msg, Formatting color) {
         status = msg;
+        if (target != null) lastInfo.put(keyOf(target), msg);
         ClientPlayerEntity p = MinecraftClient.getInstance().player;
         if (p != null) p.sendMessage(Text.literal("[Spawner-Loot] " + msg).formatted(color), false);
     }
@@ -494,6 +582,13 @@ public final class SpawnerLoot {
                     timer = 0;
                     return;
                 }
+                if (force) { // alle in Reichweite sind einmal drangewesen (oder nicht erreichbar)
+                    force = false;
+                    forced.clear();
+                    target = null;
+                    say("Durchgang fertig: alle Spawner in Reichweite geprüft.", Formatting.GREEN);
+                    return;
+                }
                 if (!any) status = "Keine Spawner in Reichweite.";
                 else if (soon == Long.MAX_VALUE) status = "Warte auf freie Sicht auf einen Spawner ...";
                 else status = "Nächster Besuch in " + Math.max(1, (soon - now) / 60000) + " min.";
@@ -555,6 +650,7 @@ public final class SpawnerLoot {
                 }
                 cur = h.type();
                 curStack = Math.max(1, h.stack());
+                if (cur != null) register(target, cur);
                 if (cur == null) {
                     status = "Unbekannter Spawner-Typ: " + h.name();
                     pendingNext = 10 * 60_000L;
@@ -563,9 +659,15 @@ public final class SpawnerLoot {
                     return;
                 }
                 long interval = Math.max(1, cfg.lootIntervalMin) * 60_000L;
+                ModConfig.SpawnerCfg sc = cfgOf(keyOf(target));
+                boolean own = sc != null && sc.own;
+                vTarget = own ? sc.orderTarget : cfg.lootOrderTarget;
+                vPlayer = (own ? sc.orderPlayer : cfg.lootOrderPlayer).trim();
+                vThreshold = own ? sc.threshold : cfg.lootThreshold;
                 boolean cont = emptying.contains(target); // schon angefangen: zu Ende leeren, egal wie voll
-                if (!cont && h.util() >= 0 && h.util() < cfg.lootThreshold) {
-                    status = cur.label + ": " + h.util() + " % - noch nicht voll genug (ab " + cfg.lootThreshold + " %).";
+                if (force && forced.add(target.toImmutable())) cont = true; // "jetzt pruefen": nicht auf die Schwelle warten
+                if (!cont && h.util() >= 0 && h.util() < vThreshold) {
+                    say(cur.label + ": " + h.util() + " % - noch nicht voll genug (ab " + vThreshold + " %).", Formatting.GRAY);
                     pendingNext = interval;
                     ph = Ph.CLOSING;
                     timer = 0;
@@ -573,13 +675,14 @@ public final class SpawnerLoot {
                 }
                 StringBuilder plan = new StringBuilder();
                 for (int i = 0; i < cur.items.length; i++) {
-                    int m = mode(cur, i);
+                    int m = modeFor(keyOf(target), cur, i);
                     if (m == 2) orderItems.add(cur.item(i));
                     else if (m == 1) sellItems.add(cur.item(i));
                     if (m > 0) plan.append(plan.length() > 0 ? ", " : "").append(cur.names[i]).append("=").append(MODE_NAMES[m]);
                 }
                 if (orderItems.isEmpty() && sellItems.isEmpty()) {
-                    status = cur.label + " " + h.util() + " %: alles auf Zählen, nichts zu tun.";
+                    say(cur.label + " " + h.util() + " %: alles auf Zählen, nichts zu tun (Loot auf Verkaufen/Order stellen).",
+                            Formatting.YELLOW);
                     emptying.remove(target);
                     pendingNext = interval;
                     ph = Ph.CLOSING;
@@ -588,6 +691,8 @@ public final class SpawnerLoot {
                 }
                 say(cur.label + " " + h.util() + " %: leere (" + plan + ") ...", Formatting.AQUA);
                 takeComplete = true;
+                dropBroken = false;
+                clickMethod = 0;
                 lastSlot = -1;
                 stuck = 0;
                 lastDropSig = -1;
@@ -659,7 +764,7 @@ public final class SpawnerLoot {
                     delTries = 0;
                     return;
                 }
-                String arg = cfg.lootOrderTarget == 0 ? itemArg(delItem) : cfg.lootOrderPlayer.trim();
+                String arg = vTarget == 0 ? itemArg(delItem) : vPlayer;
                 if (arg.isEmpty()) {
                     queue.clear();
                     say("Kein Spielername für die Order eingestellt.", Formatting.RED);
@@ -682,7 +787,7 @@ public final class SpawnerLoot {
                     dumpedOrder = true;
                     dump(mc, p, "order-dump.txt");
                 }
-                Slot best = pickOrder(p, delItem, cfg.lootOrderTarget);
+                Slot best = pickOrder(p, delItem, vTarget);
                 if (best == null) {
                     failOrder(mc, p, "Keine passende Order für " + delItem.getName().getString() + " gefunden");
                     return;
@@ -766,9 +871,21 @@ public final class SpawnerLoot {
         return false;
     }
 
+    /** Ein freier Slot im Spieler-Inventar (Slot-Id im offenen Menue), sonst null. */
+    private static Slot freePlayerSlot(ClientPlayerEntity p) {
+        for (Slot s : p.currentScreenHandler.slots) {
+            if (s.inventory instanceof PlayerInventory && s.getStack().isEmpty() && s.id >= 0) {
+                // nur Haupt-Inventar und Hotbar (36 Slots), keine Ruestung/Offhand
+                if (s.getIndex() >= 0 && s.getIndex() < 36) return s;
+            }
+        }
+        return null;
+    }
+
     private static void takeTick(MinecraftClient mc, ClientPlayerEntity p, ModConfig cfg) {
-        if (timer > 900) { // 45 s
-            finishTake(false, "Zeitlimit beim Leeren");
+        if (timer > 1200) { // 60 s
+            dump(mc, p, "spawner-dump-fehler.txt");
+            finishTake(false, "Zeitlimit beim Leeren (Menü steht in spawner-dump-fehler.txt)");
             return;
         }
         if (!screenOpen(mc, p)) {
@@ -805,28 +922,31 @@ public final class SpawnerLoot {
             click(mc, p, next, SlotActionType.PICKUP);
             lastSlot = -1;
             stuck = 0;
+            lastDropSig = -1;
+            dropFail = 0;
             cool = 8;
             return;
         }
 
+        // 1) Ganze Seite droppen (schnellste Variante): nur wenn ausschliesslich rauszunehmende Items auf der Seite
+        //    liegen und alles ins Inventar passt. Klappt es nicht, geht es automatisch per Klick weiter.
         boolean pure = ex.size() == nonEmpty;
-        if (cfg.lootTakeMode == 0 && pure) {
-            // Ganze Seite droppen: nur Seiten, auf denen ausschliesslich rauszunehmende Items liegen
+        if (cfg.lootTakeMode == 0 && pure && !dropBroken && free >= nonEmpty) {
             if (sig == lastDropSig) {
                 if (++dropFail >= 2) {
-                    finishTake(false, "Seite droppen wirkt nicht (siehe spawner-dump.txt)");
+                    dropBroken = true;
+                    dump(mc, p, "spawner-dump-fehler.txt");
+                    say("Seite droppen wirkt nicht - nehme die Items einzeln heraus.", Formatting.YELLOW);
                     return;
                 }
             } else {
                 dropFail = 0;
             }
-            if (free < nonEmpty) {
-                finishTake(false, "Zu wenig freie Slots zum Droppen: " + nonEmpty + " nötig, " + free + " frei");
-                return;
-            }
-            int id = findButton(p, "dropp|drop", 44);
+            int id = findButton(p, "dropp|drop|wegwerf|auswerf|rauswerf", 44);
             if (id < 0) {
-                finishTake(false, "Drop-Knopf im Spawner-Menü nicht gefunden");
+                dropBroken = true;
+                dump(mc, p, "spawner-dump-fehler.txt");
+                say("Drop-Knopf nicht gefunden - nehme die Items einzeln heraus.", Formatting.YELLOW);
                 return;
             }
             lastDropSig = sig;
@@ -837,13 +957,7 @@ public final class SpawnerLoot {
             return;
         }
 
-        // Shift-Klick: im Shift-Modus immer, im Drop-Modus nur fuer gemischte Seiten
-        if (quickBroken) {
-            finishTake(cfg.lootTakeMode == 0, cfg.lootTakeMode == 0
-                    ? "Gemischte Seite bleibt im Spawner (Shift-Klick geht dort nicht)"
-                    : "Shift-Klick im Spawner-Menü wirkt nicht (Entnahme: Seite droppen wählen)");
-            return;
-        }
+        // 2) Einzeln herausnehmen (Shift-Klick, ersatzweise aufnehmen + ins Inventar legen)
         if (free == 0) {
             finishTake(false, "Inventar voll - liefere erst ab");
             return;
@@ -851,8 +965,16 @@ public final class SpawnerLoot {
         Slot s = ex.get(0);
         ItemStack st = s.getStack();
         if (s.id == lastSlot && st.getCount() == lastCount) {
-            if (++stuck >= 4) {
-                quickBroken = true;
+            if (++stuck >= 5) {
+                stuck = 0;
+                lastSlot = -1;
+                if (clickMethod == 0) {
+                    clickMethod = 1;
+                    say("Shift-Klick wirkt nicht - versuche aufnehmen und ablegen.", Formatting.YELLOW);
+                } else {
+                    dump(mc, p, "spawner-dump-fehler.txt");
+                    finishTake(false, "Items lassen sich nicht herausnehmen (siehe spawner-dump-fehler.txt)");
+                }
                 return;
             }
         } else {
@@ -860,8 +982,19 @@ public final class SpawnerLoot {
             lastCount = st.getCount();
             stuck = 0;
         }
-        click(mc, p, s.id, SlotActionType.QUICK_MOVE);
-        cool = 2;
+        status = cur.label + ": nehme " + st.getName().getString() + " heraus ...";
+        if (clickMethod == 0) {
+            click(mc, p, s.id, SlotActionType.QUICK_MOVE);
+        } else {
+            Slot dst = freePlayerSlot(p);
+            if (dst == null) {
+                finishTake(false, "Inventar voll - liefere erst ab");
+                return;
+            }
+            click(mc, p, s.id, SlotActionType.PICKUP);
+            click(mc, p, dst.id, SlotActionType.PICKUP);
+        }
+        cool = 1;
     }
 
     private static void finishTake(boolean complete, String msg) {

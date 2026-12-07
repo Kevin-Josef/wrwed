@@ -10,6 +10,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -185,6 +186,24 @@ public class ModConfig {
     public int lootIntervalMin = 15;
     /** Entnahme aus dem Spawner: 0 = ganze Seite droppen, 1 = Shift-Klick auf die Stacks. */
     public int lootTakeMode = 0;
+    /** Spawner-Loot: Einstellungen je einzelnem Spawner (Schluessel "x,y,z"). */
+    public Map<String, SpawnerCfg> lootSpawners = new LinkedHashMap<>();
+
+    /** Eigene Loot-Einstellungen eines einzelnen Spawners. */
+    public static class SpawnerCfg {
+        /** Spawner-Typ (SpawnerLoot.Type.name()), leer = noch nicht gelesen. */
+        public String type = "";
+        /** true = diese Einstellungen gelten, false = Standard des Spawner-Typs. */
+        public boolean own = false;
+        /** Je Loot-Item: 0 = zaehlen, 1 = verkaufen, 2 = in Order liefern. */
+        public int[] modes = new int[0];
+        /** 0 = teuerste Order (alle), 1 = teuerste Order eines Spielers, 2 = billigste Order eines Spielers. */
+        public int orderTarget = 0;
+        public String orderPlayer = "";
+        /** Leeren ab dieser Auslastung (Prozent). */
+        public int threshold = 90;
+    }
+
     /** Farben/Glow der ESPs (Standard: wie bisher). */
     public EspStyle espStyle = new EspStyle();
     public EspStyle entityEspStyle = new EspStyle();
@@ -276,6 +295,15 @@ public class ModConfig {
                 loaded.alertRadius = Math.max(10, Math.min(256, loaded.alertRadius <= 0 ? 50 : loaded.alertRadius));
                 loaded.alertCooldownSec = Math.max(5, Math.min(600, loaded.alertCooldownSec <= 0 ? 60 : loaded.alertCooldownSec));
                 if (loaded.lootModes == null) loaded.lootModes = new HashMap<>();
+                if (loaded.lootSpawners == null) loaded.lootSpawners = new LinkedHashMap<>();
+                loaded.lootSpawners.values().removeIf(c -> c == null);
+                for (SpawnerCfg c : loaded.lootSpawners.values()) {
+                    if (c.type == null) c.type = "";
+                    if (c.modes == null) c.modes = new int[0];
+                    if (c.orderPlayer == null) c.orderPlayer = "";
+                    c.orderTarget = Math.max(0, Math.min(2, c.orderTarget));
+                    c.threshold = Math.max(10, Math.min(100, c.threshold <= 0 ? 90 : c.threshold));
+                }
                 if (loaded.lootOrderPlayer == null) loaded.lootOrderPlayer = "";
                 loaded.lootOrderTarget = Math.max(0, Math.min(2, loaded.lootOrderTarget));
                 loaded.lootTakeMode = Math.max(0, Math.min(1, loaded.lootTakeMode));

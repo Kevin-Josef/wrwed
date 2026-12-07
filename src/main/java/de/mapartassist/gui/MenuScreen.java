@@ -1625,7 +1625,13 @@ public class MenuScreen extends Screen {
         controls.add(new Btn(gx, cy + 152, gw, 16,
                 () -> cfg.lootTakeMode == 0 ? "Entnahme: Seite droppen" : "Entnahme: Shift-Klick",
                 () -> { cfg.lootTakeMode = (cfg.lootTakeMode + 1) % 2; ModConfig.save(); }));
-        controls.add(new Btn(gx, cy + 172, gw, 14, () -> "Alle Spawner jetzt prüfen", SpawnerLoot::visitNow));
+        int hw = (gw - 4) / 2;
+        controls.add(new Btn(gx, cy + 172, hw, 14, () -> "Jetzt leeren", () -> {
+            SpawnerLoot.visitNow();
+            client.setScreen(null); // Menue zu, sonst wartet das Makro auf freie Sicht
+        }));
+        controls.add(new Btn(gx + hw + 4, cy + 172, gw - hw - 4, 14, () -> "Einzeln …",
+                () -> client.setScreen(new SpawnerListScreen(this))));
     }
 
     private void renderLoot(DrawContext ctx) {
