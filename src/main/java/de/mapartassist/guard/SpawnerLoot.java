@@ -211,9 +211,9 @@ public final class SpawnerLoot {
     /** Spawner, die noch nicht fertig geleert sind: beim naechsten Besuch egal welche Auslastung weitermachen. */
     private static final Set<BlockPos> emptying = new HashSet<>();
     private static boolean takeComplete, sellPending, dropBroken;
-    /** Entnahme per Klick: 0 = Shift-Klick, 1 = aufnehmen und ins Inventar legen. */
+    /** Entnahme per Klick: 0 = normaler Klick (Server gibt das Item direkt ins Inventar), 1 = Shift-Klick. */
     private static int clickMethod;
-    private static int lastDropSig = -1, dropFail, drops;
+    private static int lastDropSig = -1, lastDropInv, dropFail, drops;
     /** Einstellungen des gerade besuchten Spawners (werden beim Lesen des Menues gesetzt). */
     private static int vTarget, vThreshold = 90;
     private static String vPlayer = "";
@@ -882,7 +882,25 @@ public final class SpawnerLoot {
         return null;
     }
 
+    /** Anzahl aller Items im Inventar, die aus dem Spawner raus sollen. */
+    private static int extractInInventory(ClientPlayerEntity p) {
+        int n = 0;
+        for (Item it : orderItems) n += countItem(p, it);
+        for (Item it : sellItems) n += countItem(p, it);
+        return n;
+    }
+
     private static void takeTick(MinecraftClient mc, ClientPlayerEntity p, ModConfig cfg) {
+        // Haengt nach einem Klick ein Stack am Mauszeiger, sofort in einen freien Slot legen
+        if (!p.currentScreenHandler.getCursorStack().isEmpty()) {
+            Slot dst = freePlayerSlot(p);
+            if (dst == null) {
+                finishTake(false, "Inventar voll - liefere erst ab");
+                return;
+            }
+            click(mc, p, dst.id, SlotActionType.PICKUP);
+            return;
+        }
         if (timer > 1200) { // 60 s
             dump(mc, p, "spawner-dump-fehler.txt");
             finishTake(false, "Zeitlimit beim Leeren (Menü steht in spawner-dump-fehler.txt)");
@@ -931,8 +949,11 @@ public final class SpawnerLoot {
         // 1) Ganze Seite droppen (schnellste Variante): nur wenn ausschliesslich rauszunehmende Items auf der Seite
         //    liegen und alles ins Inventar passt. Klappt es nicht, geht es automatisch per Klick weiter.
         boolean pure = ex.size() == nonEmpty;
-        if (cfg.lootTakeMode == 0 && pure && !dropBroken && free >= nonEmpty) {
-            if (sig == lastDropSig) {
+        int inv = extractInInventory(p);
+        if (cfg.lootTakeMode == 0 && pure && !dropBroken && free >= Math.min(nonEmpty, 4)) {
+            // Erfolg = die Seite hat sich geaendert ODER es sind mehr Items im Inventar als vor dem letzten Droppen.
+            // (Zwei volle Seiten sehen identisch aus - nur die Seite zu vergleichen wuerde faelschlich Fehler melden.)
+            if (lastDropSig != -1 && sig == lastDropSig && inv <= lastDropInv) {
                 if (++dropFail >= 2) {
                     dropBroken = true;
                     dump(mc, p, "spawner-dump-fehler.txt");
@@ -950,6 +971,7 @@ public final class SpawnerLoot {
                 return;
             }
             lastDropSig = sig;
+            lastDropInv = inv;
             drops++;
             status = cur.label + ": Seite gedroppt (" + drops + ") ...";
             click(mc, p, id, SlotActionType.PICKUP);
@@ -970,7 +992,7 @@ public final class SpawnerLoot {
                 lastSlot = -1;
                 if (clickMethod == 0) {
                     clickMethod = 1;
-                    say("Shift-Klick wirkt nicht - versuche aufnehmen und ablegen.", Formatting.YELLOW);
+                    say("Normaler Klick wirkt nicht - versuche Shift-Klick.", Formatting.YELLOW);
                 } else {
                     dump(mc, p, "spawner-dump-fehler.txt");
                     finishTake(false, "Items lassen sich nicht herausnehmen (siehe spawner-dump-fehler.txt)");
@@ -983,17 +1005,7 @@ public final class SpawnerLoot {
             stuck = 0;
         }
         status = cur.label + ": nehme " + st.getName().getString() + " heraus ...";
-        if (clickMethod == 0) {
-            click(mc, p, s.id, SlotActionType.QUICK_MOVE);
-        } else {
-            Slot dst = freePlayerSlot(p);
-            if (dst == null) {
-                finishTake(false, "Inventar voll - liefere erst ab");
-                return;
-            }
-            click(mc, p, s.id, SlotActionType.PICKUP);
-            click(mc, p, dst.id, SlotActionType.PICKUP);
-        }
+        click(mc, p, s.id, clickMethod == 0 ? SlotActionType.PICKUP : SlotActionType.QUICK_MOVE);
         cool = 1;
     }
 

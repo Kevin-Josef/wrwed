@@ -6,7 +6,10 @@ SPAWNER-LOOT: LEEREN REPARIERT
 - Entnahme: Seite droppen, wenn nur rauszunehmende Items auf der Seite liegen und alles ins Inventar passt.
   Sonst (oder wenn Droppen nicht wirkt / Knopf fehlt) automatisch Shift-Klick. Wirkt der nicht, wird
   aufnehmen + ins Inventar legen versucht. Der "kaputt"-Merker war vorher dauerhaft, jetzt gilt er nur je Besuch.
-- Shift-Klick schneller (alle 2 Ticks ein Klick).
+- Einzeln herausnehmen: zuerst normaler Klick (der Server legt das Item direkt ins Inventar), dann Shift-Klick.
+  Haengt ein Stack am Mauszeiger, wird er in einen freien Slot gelegt. Alle 2 Ticks ein Klick.
+- Droppen: wird auch bei fast vollem Inventar benutzt (mind. 4 freie Slots). Fehlerpruefung ueberarbeitet: zwei
+  volle Seiten sehen gleich aus und wurden vorher faelschlich als "Droppen wirkt nicht" gewertet.
 - Bei jedem Fehlschlag wird das Menue nach config/mapartassist/spawner-dump-fehler.txt geschrieben.
 
 SPAWNER EINZELN EINSTELLEN
