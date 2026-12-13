@@ -57,6 +57,8 @@ public class ModConfig {
     /** Nach jedem Verkauf weitermachen, solange noch Items aus der Liste im Inventar sind. */
     public boolean cellRepeat = true;
     public int cellInterval = 30;
+    /** /sell-Makro: Wartezeit in Ticks (20 = 1 s) vor jedem /sell-Befehl. 0 = sofort. */
+    public int cellDelayTicks = 0;
     /** Auto-Reparatur der Spitzhacke (XP-Flaschen aus /shop). */
     public boolean repairEnabled = false;
     public int repairThreshold = 30;
@@ -268,6 +270,7 @@ public class ModConfig {
                 if (loaded.cellItems == null) loaded.cellItems = new ArrayList<>();
                 if (loaded.repairCategory == null || loaded.repairCategory.isBlank()) loaded.repairCategory = "Ausrüstung";
                 loaded.cellInterval = Math.max(5, Math.min(300, loaded.cellInterval));
+                loaded.cellDelayTicks = Math.max(0, Math.min(200, loaded.cellDelayTicks));
                 loaded.repairThreshold = Math.max(1, Math.min(500, loaded.repairThreshold));
                 loaded.repairStacks = Math.max(1, Math.min(4, loaded.repairStacks));
                 if (loaded.espBlocks == null) loaded.espBlocks = new ArrayList<>();

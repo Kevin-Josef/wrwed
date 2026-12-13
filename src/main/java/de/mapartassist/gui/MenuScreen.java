@@ -1259,12 +1259,14 @@ public class MenuScreen extends Screen {
         }));
         controls.add(new Tog(rx - 6, cy + 52, rw + 12, "Wiederholen, bis leer", () -> cfg.cellRepeat, v -> { cfg.cellRepeat = v; ModConfig.save(); }));
         controls.add(new Tog(rx - 6, cy + 74, rw + 12, "Dauerbetrieb (immer)", () -> cfg.cellAuto, v -> { cfg.cellAuto = v; ModConfig.save(); }));
+        controls.add(new Sld(rx + 2, cy + 100, rw - 4, "Pause vor /sell", " Ticks", 0, 200,
+                () -> Math.max(0, Math.min(200, cfg.cellDelayTicks)), v -> cfg.cellDelayTicks = v));
         int hw = (rw - 4) / 2;
-        controls.add(new Btn(rx, cy + 104, hw, 20, () -> "Jetzt verkaufen", () -> {
+        controls.add(new Btn(rx, cy + 132, hw, 20, () -> "Jetzt verkaufen", () -> {
             close();
             SellMacro.start(false);
         }).enabledIf(() -> !SellMacro.running() && !ModConfig.get().cellItems.isEmpty()));
-        controls.add(new Btn(rx + hw + 4, cy + 104, hw, 20, () -> "Stopp", SellMacro::stop)
+        controls.add(new Btn(rx + hw + 4, cy + 132, hw, 20, () -> "Stopp", SellMacro::stop)
                 .enabledIf(SellMacro::running));
     }
 
@@ -2506,7 +2508,7 @@ public class MenuScreen extends Screen {
             }
             case SELL -> {
                 card(ctx, cx, cy - 4, LIST_W, 194, "Verkaufsliste (/sell)");
-                card(ctx, cx + LIST_W + 10, cy - 4, cw - LIST_W - 10, 194, "Einstellungen");
+                card(ctx, cx + LIST_W + 10, cy - 4, cw - LIST_W - 10, 226, "Einstellungen");
             }
             case REPAIR -> {
                 card(ctx, cx, cy - 4, 250, 194, "Einstellungen");
@@ -2665,9 +2667,9 @@ public class MenuScreen extends Screen {
             text(ctx, "rechts auf Hinzufügen klicken.", cx + 12, cy + 58, 0xFF777783);
         }
         int rx = cx + LIST_W + 20, rw = cx + cw - rx - 10;
-        drawWrapped(ctx, "Dauerbetrieb: Sobald ein Item aus der Liste im Inventar ist, wird sofort alles ins /sell-Menü gelegt und verkauft, ohne Pause und ohne Timer. Ausschalten: Schalter oder Stopp.",
-                rx, cy + 132, rw, 0xFF777783);
-        text(ctx, "Befehl: /sellmacro  (Stopp: /sellmacro stop)", rx, cy + 179, 0xFFCCCCCC);
+        drawWrapped(ctx, "Pause: 0 = sofort, 20 Ticks = 1 Sekunde. Gilt vor jedem /sell. Dauerbetrieb verkauft, sobald ein Item aus der Liste im Inventar liegt.",
+                rx, cy + 158, rw, 0xFF777783);
+        text(ctx, "Befehl: /sellmacro  (Stopp: /sellmacro stop)", rx, cy + 208, 0xFFCCCCCC);
         String ms = SellMacro.running() || cellStatus.isEmpty() ? SellMacro.status : cellStatus;
         text(ctx, ms == null ? "" : shorten(ms, 78), cx, top + H - 24, 0xFFFFD866);
     }

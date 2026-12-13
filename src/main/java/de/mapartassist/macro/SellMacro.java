@@ -31,7 +31,7 @@ import java.util.Set;
 public final class SellMacro {
     private SellMacro() {}
 
-    private enum State { IDLE, OPEN, MOVE, CLOSE, DELAY, RETRY }
+    private enum State { IDLE, PRE, OPEN, MOVE, CLOSE, DELAY, RETRY }
 
     private static State state = State.IDLE;
     private static int timer;
@@ -84,6 +84,19 @@ public final class SellMacro {
         return c.currentScreen instanceof HandledScreen<?> && p.currentScreenHandler != p.playerScreenHandler;
     }
 
+    /** Startet den naechsten /sell: sofort (Wartezeit 0) oder erst nach der eingestellten Pause. */
+    private static void beginSell(ClientPlayerEntity p) {
+        timer = 0;
+        if (ModConfig.get().cellDelayTicks <= 0) {
+            p.networkHandler.sendChatCommand("sell");
+            state = State.OPEN;
+            status = "Öffne /sell …";
+        } else {
+            state = State.PRE;
+            status = "Warte vor /sell …";
+        }
+    }
+
     public static void start(boolean auto) {
         MinecraftClient mc = MinecraftClient.getInstance();
         ClientPlayerEntity p = mc.player;
@@ -105,10 +118,7 @@ public final class SellMacro {
         failStreak = 0;
         stallStreak = 0;
         queue.clear();
-        p.networkHandler.sendChatCommand("sell");
-        state = State.OPEN;
-        timer = 0;
-        status = "Öffne /sell …";
+        beginSell(p);
     }
 
     public static void stop() {
@@ -177,6 +187,17 @@ public final class SellMacro {
         }
         timer++;
         switch (state) {
+            case PRE -> {
+                if (client.currentScreen != null || timer < cfg.cellDelayTicks) return;
+                if (countSellable(p) == 0) {
+                    finishDone();
+                    return;
+                }
+                p.networkHandler.sendChatCommand("sell");
+                state = State.OPEN;
+                timer = 0;
+                status = "Öffne /sell …";
+            }
             case OPEN -> {
                 if (screenOpen(client, p) && timer >= 1) {
                     Set<Item> f = filter();
@@ -238,9 +259,7 @@ public final class SellMacro {
             case DELAY -> {
                 if (cfg.cellRepeat && client.currentScreen == null && countSellable(p) > 0) {
                     // Es liegt (wieder) etwas aus der Liste im Inventar: naechster Durchgang.
-                    p.networkHandler.sendChatCommand("sell");
-                    state = State.OPEN;
-                    timer = 0;
+                    beginSell(p);
                 } else {
                     finishDone();
                 }
@@ -252,9 +271,7 @@ public final class SellMacro {
                 } else if (!cfg.cellRepeat && cycles > 0) {
                     finishDone();
                 } else {
-                    p.networkHandler.sendChatCommand("sell");
-                    state = State.OPEN;
-                    timer = 0;
+                    beginSell(p);
                 }
             }
             default -> { }
