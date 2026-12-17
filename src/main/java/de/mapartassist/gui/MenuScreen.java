@@ -140,6 +140,9 @@ public class MenuScreen extends Screen {
     private static int ihLastSel = 0;
     private int progSeen = -1;
     private static String macroStatus = "";
+    /** Markiertes Item der Verkaufsliste (fuer das Preisfeld) und der Text im Preisfeld. */
+    private static String macroSel = "";
+    private static String macroPriceText = "";
     private static CapeCreator.Fit creatorFit = CapeCreator.Fit.CROP;
     private static CapeCreator.Inner creatorInner = CapeCreator.Inner.MIRROR;
 
@@ -501,6 +504,9 @@ public class MenuScreen extends Screen {
         void draw(DrawContext ctx, int mx, int my) {
             animateHover(mx, my, true);
             ctx.fill(x, y, x + w, y + h, mix(0xFF262631, alpha(Theme.accent(), 0.25f), hover * 0.6f));
+            if (id.equals(macroSel)) { // markiert: Preisfeld gilt fuer dieses Item
+                ctx.fill(x, y, x + 2, y + h, 0xFFE0A030);
+            }
             Item it = item();
             if (it != null) {
                 ctx.drawItem(new ItemStack(it), x + 6, y + 5);
@@ -527,7 +533,7 @@ public class MenuScreen extends Screen {
                 long mp = c.sellPrices.getOrDefault(id, 0L);
                 boolean man = AuctionMacro.useManual(c, id);
                 if (!man && mp <= 0) {
-                    macroStatus = "Erst Preis setzen: /ahmacro preis " + id.replace("minecraft:", "") + " 200k";
+                    macroStatus = "Erst Item anklicken und unten einen Preis setzen (oder /ahmacro preis ...).";
                     return;
                 }
                 c.sellUseManual.put(id, !man);
@@ -538,9 +544,17 @@ public class MenuScreen extends Screen {
             if (mx >= x + w - 24) {
                 ModConfig.get().sellItems.remove(id);
                 ModConfig.get().sellAmounts.remove(id);
+                if (id.equals(macroSel)) macroSel = "";
                 ModConfig.save();
                 clearAndInit();
+                return;
             }
+            // Klick auf den Namen: Item fuer das Preisfeld markieren
+            macroSel = id;
+            long cur = ModConfig.get().sellPrices.getOrDefault(id, 0L);
+            macroPriceText = cur > 0 ? Long.toString(cur) : "";
+            macroStatus = "Markiert: " + (item() == null ? id : item().getName().getString()) + " - Preis unten eintragen.";
+            clearAndInit();
         }
     }
 
@@ -1632,8 +1646,8 @@ public class MenuScreen extends Screen {
             SpawnerLoot.visitNow();
             client.setScreen(null); // Menue zu, sonst wartet das Makro auf freie Sicht
         }));
-        controls.add(new Btn(gx + hw + 4, cy + 172, gw - hw - 4, 14, () -> "Einzeln …",
-                () -> client.setScreen(new SpawnerListScreen(this))));
+        controls.add(new Btn(gx + hw + 4, cy + 172, gw - hw - 4, 14, () -> "Mehr …",
+                () -> client.setScreen(new LootOptionsScreen(this))));
     }
 
     private void renderLoot(DrawContext ctx) {
@@ -2087,6 +2101,35 @@ public class MenuScreen extends Screen {
         }).enabledIf(() -> !AuctionMacro.running() && !ModConfig.get().sellItems.isEmpty()));
         controls.add(new Btn(rbx + (rbw - 4) / 2 + 4, cy + 130, (rbw - 4) / 2, 20, () -> "Stopp",
                 AuctionMacro::stop).enabledIf(AuctionMacro::running));
+
+        // Eigener Festpreis fuer das markierte Item (statt dem guenstigsten Auktionspreis)
+        TextFieldWidget pf = addField(new TextFieldWidget(textRenderer, rbx, cy + 153, rbw - 66, 16, Text.literal("Preis")));
+        pf.setMaxLength(14);
+        pf.setText(macroPriceText);
+        pf.setChangedListener(t -> macroPriceText = t.trim());
+        controls.add(new Btn(rbx + rbw - 62, cy + 153, 62, 16, () -> "Preis setzen", () -> {
+            if (macroSel.isEmpty() || !cfg.sellItems.contains(macroSel)) {
+                macroStatus = "Erst links ein Item anklicken (Name), dann den Preis setzen.";
+                return;
+            }
+            String v = macroPriceText.trim();
+            if (v.isEmpty() || v.equalsIgnoreCase("auto")) {
+                cfg.sellUseManual.put(macroSel, false);
+                ModConfig.save();
+                macroStatus = "Preis: automatisch (günstigster Auktionspreis).";
+                return;
+            }
+            long price = AuctionMacro.parseMoney(v);
+            if (price < 1) {
+                macroStatus = "Ungültiger Betrag: " + v + " (Beispiele: 200k, 1.5m, 240000)";
+                return;
+            }
+            cfg.sellPrices.put(macroSel, price);
+            cfg.sellUseManual.put(macroSel, true);
+            ModConfig.save();
+            macroStatus = "Eigener Preis gesetzt: " + price + " (pro Stack, Modus Manuell).";
+            clearAndInit();
+        }));
     }
 
     private void buildCreator() {
@@ -2814,13 +2857,13 @@ public class MenuScreen extends Screen {
             text(ctx, "rechts auf Hinzufügen klicken.", cx + 12, cy + 58, 0xFF777783);
         }
         int rx = cx + LIST_W + 26;
-        text(ctx, "Befehl: /ahmacro   (Stopp: /ahmacro stop)", rx, cy + 156, 0xFFCCCCCC);
-        text(ctx, "Preis: /ahmacro preis tnt 200k | reset", rx, cy + 167, 0xFF777783);
+        text(ctx, "Eigener Preis für das markierte Item (Name links anklicken):", rx, cy + 143, 0xFF777783);
+        text(ctx, "Befehl: /ahmacro   (Stopp: /ahmacro stop)", rx, cy + 172, 0xFFCCCCCC);
         if (cfg.macroDryRun) {
-            text(ctx, "TESTLAUF AN: es wird nichts eingestellt!", rx, cy + 178,
+            text(ctx, "TESTLAUF AN: es wird nichts eingestellt!", rx, cy + 183,
                     alpha(0xFF5555, 0.7f + 0.3f * (float) Math.sin(time() * 4)));
         } else {
-            text(ctx, cfg.macroSpeed >= 3 ? "Tempo 3: Kick-Gefahr durch Spamschutz!" : "F8 = Diagnose", rx, cy + 178,
+            text(ctx, cfg.macroSpeed >= 3 ? "Tempo 3: Kick-Gefahr durch Spamschutz!" : "F8 = Diagnose", rx, cy + 183,
                     cfg.macroSpeed >= 3 ? 0xFFFFD866 : 0xFF777783);
         }
         String ms = AuctionMacro.running() || macroStatus.isEmpty() ? AuctionMacro.status : macroStatus;

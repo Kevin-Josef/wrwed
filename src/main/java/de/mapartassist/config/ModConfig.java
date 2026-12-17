@@ -188,6 +188,10 @@ public class ModConfig {
     public int lootIntervalMin = 15;
     /** Entnahme aus dem Spawner: 0 = ganze Seite droppen, 1 = Shift-Klick auf die Stacks. */
     public int lootTakeMode = 0;
+    /** Nur Skelett-Spawner leeren, alle anderen Typen werden in Ruhe gelassen. */
+    public boolean lootSkeletonOnly = true;
+    /** Skelett: false = bei der ersten Seite mit Pfeilen aufhoeren (Seite wird nicht gedroppt), true = auch diese Seite droppen. */
+    public boolean lootSkeletonDropArrows = false;
     /** Spawner-Loot: Einstellungen je einzelnem Spawner (Schluessel "x,y,z"). */
     public Map<String, SpawnerCfg> lootSpawners = new LinkedHashMap<>();
 

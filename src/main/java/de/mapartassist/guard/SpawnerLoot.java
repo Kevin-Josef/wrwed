@@ -223,6 +223,13 @@ public final class SpawnerLoot {
     private static long pendingNext;
     private static int lastSlot = -1, lastCount, stuck, prevSel = -1;
 
+    /** Schnelles Seiten-Droppen (Skelett): wartet nach jedem Klick, bis sich die Seite geaendert hat. */
+    private static boolean dropPending, clickOnly;
+    private static int dropKey, dropInv, dropWait, dropTries, emptyWait;
+    /** Order-Liste durchblaettern. */
+    private static boolean ordPending;
+    private static int ordPages, ordSigBefore, ordRetries;
+
     private static final ArrayDeque<Item> queue = new ArrayDeque<>();
     private static Item delItem;
     private static int delTries, beforeCount, delStage, delMoves, delStuck, delLast;
@@ -363,27 +370,47 @@ public final class SpawnerLoot {
 
     private static final Pattern P_STACK = Pattern.compile("^\\s*(\\d+)\\s*x", Pattern.CASE_INSENSITIVE);
     private static final Pattern P_PAGE = Pattern.compile("(?:seite|page)\\s*(\\d+)\\s*/\\s*(\\d+)", Pattern.CASE_INSENSITIVE);
-    private static final Pattern P_UTIL = Pattern.compile("auslastung\\D*(\\d+)\\s*%", Pattern.CASE_INSENSITIVE);
+    private static final Pattern P_UTIL = Pattern.compile("(?:auslastung|utilization|capacity)\\D*(\\d+)\\s*%", Pattern.CASE_INSENSITIVE);
 
     private static Head readHead(ClientPlayerEntity p) {
-        for (Slot s : topSlots(p)) {
+        List<Slot> top = topSlots(p);
+        Head fallback = null;
+        for (int i = 0; i < top.size(); i++) {
+            Slot s = top.get(i);
             ItemStack st = s.getStack();
             if (st.isEmpty()) continue;
             List<String> lore = lore(st);
             String joined = String.join("\n", lore);
-            if (!joined.toLowerCase(Locale.ROOT).contains("auslastung")) continue;
+            String low = joined.toLowerCase(Locale.ROOT);
             String name = st.getName().getString();
+            boolean hasUtil = low.contains("auslastung") || low.contains("utilization") || low.contains("capacity");
+            boolean inButtons = i >= top.size() - 9;
+            if (!hasUtil && !(inButtons && fallback == null && Type.fromName(name + " " + joined) != null)) continue;
             int stack = 1, page = 1, pages = 1, util = -1;
             Matcher m = P_STACK.matcher(name);
             if (m.find()) stack = Integer.parseInt(m.group(1));
-            m = P_PAGE.matcher(name);
+            m = P_PAGE.matcher(name + "\n" + joined);
             if (m.find()) {
                 page = Integer.parseInt(m.group(1));
                 pages = Integer.parseInt(m.group(2));
             }
             m = P_UTIL.matcher(joined);
             if (m.find()) util = Integer.parseInt(m.group(1));
-            return new Head(Type.fromName(name), name, stack, page, pages, util, lore);
+            Type ty = Type.fromName(name);
+            if (ty == null) ty = Type.fromName(joined);
+            Head h = new Head(ty, name, stack, page, pages, util, lore);
+            if (hasUtil) return h;
+            fallback = h;
+        }
+        return fallback;
+    }
+
+    /** Spawner-Typ aus dem Loot erraten, falls der Kopf im Menue nicht lesbar war. */
+    private static Type inferType(ClientPlayerEntity p) {
+        for (Slot s : storage(p)) {
+            ItemStack st = s.getStack();
+            if (st.isEmpty()) continue;
+            for (Type t : Type.values()) if (t.indexOf(st.getItem()) >= 0) return t;
         }
         return null;
     }
@@ -451,6 +478,30 @@ public final class SpawnerLoot {
             }
         }
         return best != null ? best : first;
+    }
+
+    /** Blauer "Naechste Seite"-Pfeil im Order-Menue (ueber den Namen, wie beim Auktionsmakro). */
+    private static Slot findNextOrderPage(ClientPlayerEntity p) {
+        Pattern next = Pattern.compile("nächste|naechste|next|weiter|vorw", Pattern.CASE_INSENSITIVE);
+        Pattern prev = Pattern.compile("vorherige|previous|zurück|zurueck|prev|back", Pattern.CASE_INSENSITIVE);
+        for (Slot s : topSlots(p)) {
+            ItemStack st = s.getStack();
+            if (st.isEmpty()) continue;
+            String n = st.getName().getString();
+            if (next.matcher(n).find() && !prev.matcher(n).find()) return s;
+        }
+        return null;
+    }
+
+    /** Pruefsumme der sichtbaren Seite, um zu erkennen, ob das Umblaettern geklappt hat. */
+    private static int orderPageSig(ClientPlayerEntity p) {
+        int h = 17;
+        for (Slot s : topSlots(p)) {
+            ItemStack st = s.getStack();
+            if (st.isEmpty()) { h *= 31; continue; }
+            h = h * 31 + Registries.ITEM.getId(st.getItem()).hashCode() * 7 + st.getCount() * 13 + lore(st).hashCode();
+        }
+        return h;
     }
 
     private static Slot findConfirm(ClientPlayerEntity p) {
@@ -621,7 +672,8 @@ public final class SpawnerLoot {
             }
             case GUI_WAIT -> {
                 if (screenOpen(mc, p)) {
-                    if (timer >= 4) {
+                    // Inhalt kommt nach dem Oeffnen nach: erst weiter, wenn der Kopf (Auslastung) da ist
+                    if (timer >= 4 && (readHead(p) != null || timer >= 24)) {
                         ph = Ph.READ;
                         timer = 0;
                     }
@@ -641,19 +693,30 @@ public final class SpawnerLoot {
                     dumpedSpawner = true;
                     dump(mc, p, "spawner-dump.txt");
                 }
-                if (h == null) {
+                Type ty = h != null ? h.type() : null;
+                if (ty == null) ty = inferType(p);
+                if (h == null && ty == null) {
                     status = "Kein Spawner-Menü erkannt (siehe spawner-dump.txt).";
                     pendingNext = 10 * 60_000L;
                     ph = Ph.CLOSING;
                     timer = 0;
                     return;
                 }
-                cur = h.type();
-                curStack = Math.max(1, h.stack());
-                if (cur != null) register(target, cur);
-                if (cur == null) {
-                    status = "Unbekannter Spawner-Typ: " + h.name();
+                if (ty == null) {
+                    status = "Unbekannter Spawner-Typ: " + (h == null ? "?" : h.name());
                     pendingNext = 10 * 60_000L;
+                    ph = Ph.CLOSING;
+                    timer = 0;
+                    return;
+                }
+                cur = ty;
+                int util = h == null ? -1 : h.util();
+                curStack = Math.max(1, h == null ? 1 : h.stack());
+                register(target, cur);
+                if (cfg.lootSkeletonOnly && cur != Type.SKELETON) {
+                    say(cur.label + "-Spawner übersprungen (nur Skelett-Spawner aktiv).", Formatting.GRAY);
+                    emptying.remove(target);
+                    pendingNext = 30 * 60_000L;
                     ph = Ph.CLOSING;
                     timer = 0;
                     return;
@@ -666,8 +729,8 @@ public final class SpawnerLoot {
                 vThreshold = own ? sc.threshold : cfg.lootThreshold;
                 boolean cont = emptying.contains(target); // schon angefangen: zu Ende leeren, egal wie voll
                 if (force && forced.add(target.toImmutable())) cont = true; // "jetzt pruefen": nicht auf die Schwelle warten
-                if (!cont && h.util() >= 0 && h.util() < vThreshold) {
-                    say(cur.label + ": " + h.util() + " % - noch nicht voll genug (ab " + vThreshold + " %).", Formatting.GRAY);
+                if (!cont && util >= 0 && util < vThreshold) {
+                    say(cur.label + ": " + util + " % - noch nicht voll genug (ab " + vThreshold + " %).", Formatting.GRAY);
                     pendingNext = interval;
                     ph = Ph.CLOSING;
                     timer = 0;
@@ -681,7 +744,7 @@ public final class SpawnerLoot {
                     if (m > 0) plan.append(plan.length() > 0 ? ", " : "").append(cur.names[i]).append("=").append(MODE_NAMES[m]);
                 }
                 if (orderItems.isEmpty() && sellItems.isEmpty()) {
-                    say(cur.label + " " + h.util() + " %: alles auf Zählen, nichts zu tun (Loot auf Verkaufen/Order stellen).",
+                    say(cur.label + " " + util + " %: alles auf Zählen, nichts zu tun (Loot auf Verkaufen/Order stellen).",
                             Formatting.YELLOW);
                     emptying.remove(target);
                     pendingNext = interval;
@@ -689,9 +752,14 @@ public final class SpawnerLoot {
                     timer = 0;
                     return;
                 }
-                say(cur.label + " " + h.util() + " %: leere (" + plan + ") ...", Formatting.AQUA);
+                say(cur.label + " " + util + " %: leere (" + plan + ") ...", Formatting.AQUA);
                 takeComplete = true;
                 dropBroken = false;
+                clickOnly = false;
+                dropPending = false;
+                dropTries = 0;
+                dropWait = 0;
+                emptyWait = 0;
                 clickMethod = 0;
                 lastSlot = -1;
                 stuck = 0;
@@ -773,6 +841,9 @@ public final class SpawnerLoot {
                     return;
                 }
                 p.networkHandler.sendChatCommand("order " + arg);
+                ordPages = 0;
+                ordRetries = 0;
+                ordPending = false;
                 ph = Ph.ORD_LIST;
                 timer = 0;
                 status = "/order " + arg;
@@ -782,14 +853,47 @@ public final class SpawnerLoot {
                     if (timer > 60) failOrder(mc, p, "Order-Menü ging nicht auf");
                     return;
                 }
-                if (timer < 8) return; // Inhalt laedt nach
+                if (ordPending) { // nach dem Umblaettern auf neuen Inhalt warten
+                    if (timer < 3) return;
+                    if (orderPageSig(p) == ordSigBefore) {
+                        if (timer < 14) return;
+                        if (ordRetries < 3) { // Klick evtl. verschluckt
+                            Slot again = findNextOrderPage(p);
+                            if (again != null) {
+                                click(mc, p, again.id, SlotActionType.PICKUP);
+                                ordRetries++;
+                                timer = 0;
+                                return;
+                            }
+                        }
+                        failOrder(mc, p, "Keine normale Order für " + delItem.getName().getString()
+                                + " gefunden (" + (ordPages + 1) + " Seiten durchsucht)");
+                        return;
+                    }
+                    ordPending = false;
+                    ordRetries = 0;
+                    timer = 0;
+                    return;
+                }
+                if (timer < (ordPages == 0 ? 8 : 4)) return; // Inhalt laedt nach
                 if (!dumpedOrder) {
                     dumpedOrder = true;
                     dump(mc, p, "order-dump.txt");
                 }
                 Slot best = pickOrder(p, delItem, vTarget);
-                if (best == null) {
-                    failOrder(mc, p, "Keine passende Order für " + delItem.getName().getString() + " gefunden");
+                if (best == null) { // nur Bone Blocks / Bone Meal o. ae. auf dieser Seite: weiterblaettern
+                    Slot next = findNextOrderPage(p);
+                    if (next == null || ordPages >= 40) {
+                        failOrder(mc, p, "Keine passende Order für " + delItem.getName().getString() + " gefunden");
+                        return;
+                    }
+                    ordSigBefore = orderPageSig(p);
+                    click(mc, p, next.id, SlotActionType.PICKUP);
+                    ordPages++;
+                    ordRetries = 0;
+                    ordPending = true;
+                    timer = 0;
+                    status = "Suche Order für " + delItem.getName().getString() + ": Seite " + (ordPages + 1) + " ...";
                     return;
                 }
                 beforeCount = countItem(p, delItem);
@@ -910,6 +1014,11 @@ public final class SpawnerLoot {
             finishTake(false, "Menü wurde geschlossen");
             return;
         }
+        // Skelett-Spawner: schnelles Seiten-Droppen (Knochen), stoppt bei der ersten Seite mit Pfeilen
+        if (cur == Type.SKELETON && cfg.lootTakeMode == 0 && !dropBroken && !clickOnly
+                && (isExtract(cur.item(0)) || cfg.lootSkeletonDropArrows)) {
+            if (skeletonDropTick(mc, p, cfg)) return;
+        }
         int free = freeSlots(p);
         int maxIdx = -1;
         for (Item it : orderItems) maxIdx = Math.max(maxIdx, cur.indexOf(it));
@@ -925,6 +1034,11 @@ public final class SpawnerLoot {
             if (isExtract(st.getItem())) ex.add(s);
         }
 
+        if (nonEmpty > 0) emptyWait = 0;
+        if (nonEmpty == 0 && emptyWait < 10) { // Inhalt laedt evtl. noch nach: nicht sofort "leer" melden
+            emptyWait++;
+            return;
+        }
         if (ex.isEmpty()) {
             // Auf dieser Seite ist nichts (mehr) von den Items, die raus sollen: naechste Seite oder fertig
             Head h = readHead(p);
@@ -1006,7 +1120,85 @@ public final class SpawnerLoot {
         }
         status = cur.label + ": nehme " + st.getName().getString() + " heraus ...";
         click(mc, p, s.id, clickMethod == 0 ? SlotActionType.PICKUP : SlotActionType.QUICK_MOVE);
-        cool = 1;
+        cool = 0; // ein Klick pro Tick
+    }
+
+    /**
+     * Skelett-Spawner schnell leeren: "Ganze Seite droppen" klicken, sobald sich die Seite geaendert hat, gleich wieder.
+     * Knochen kommen zuerst, Pfeile danach. Sobald eine Seite mit Pfeilen kommt (auch nur 16), wird sie nicht
+     * gedroppt: die uebrigen Knochen darauf werden einzeln genommen und der Spawner gilt als geleert.
+     * Gibt true zurueck, wenn dieser Tick verbraucht ist; false = normale Entnahme per Klick uebernimmt.
+     */
+    private static boolean skeletonDropTick(MinecraftClient mc, ClientPlayerEntity p, ModConfig cfg) {
+        int nonEmpty = 0, sig = 0, bones = 0, other = 0;
+        for (Slot s : storage(p)) {
+            ItemStack st = s.getStack();
+            if (st.isEmpty()) continue;
+            nonEmpty++;
+            sig += st.getCount() * 31 + s.id;
+            if (cur.indexOf(st.getItem()) == 0) bones++; else other++;
+        }
+        Head h = readHead(p);
+        int pageKey = ((sig * 31 + nonEmpty) * 31 + (h == null ? -1 : h.pages())) * 31 + (h == null ? 0 : h.util());
+        int inv = countItem(p, cur.item(0)) + countItem(p, cur.item(1));
+
+        if (dropPending) {
+            boolean changed = pageKey != dropKey || nonEmpty == 0;
+            if (!changed && ++dropWait >= 10) {
+                if (inv > dropInv) {
+                    changed = true; // Inventar waechst: Seite wurde gedroppt (zwei volle Seiten sehen gleich aus)
+                } else if (++dropTries >= 6) {
+                    dropBroken = true;
+                    dropPending = false;
+                    dump(mc, p, "spawner-dump-fehler.txt");
+                    say("Seite droppen wirkt nicht - nehme die Items einzeln heraus.", Formatting.YELLOW);
+                    return false;
+                } else {
+                    int id = findButton(p, "dropp|drop|wegwerf|auswerf|rauswerf", 44);
+                    if (id >= 0) click(mc, p, id, SlotActionType.PICKUP);
+                    dropWait = 0;
+                    return true;
+                }
+            }
+            if (!changed) return true;
+            dropPending = false;
+            dropTries = 0;
+            dropWait = 0;
+            drops++;
+        }
+
+        if (nonEmpty == 0) {
+            if (++emptyWait < 8) return true; // naechste Seite laedt evtl. noch
+            finishTake(true, null);
+            return true;
+        }
+        emptyWait = 0;
+
+        if (other > 0 && !cfg.lootSkeletonDropArrows) {
+            // Erste Seite mit Pfeilen: nicht droppen, Rest der Knochen einzeln nehmen, dann fertig
+            clickOnly = true;
+            say("Pfeile erreicht - nehme die restlichen Knochen einzeln.", Formatting.GRAY);
+            return false;
+        }
+
+        if (freeSlots(p) < Math.min(nonEmpty, 4)) {
+            finishTake(false, "Inventar voll - liefere erst ab");
+            return true;
+        }
+        int id = findButton(p, "dropp|drop|wegwerf|auswerf|rauswerf", 44);
+        if (id < 0) {
+            dropBroken = true;
+            dump(mc, p, "spawner-dump-fehler.txt");
+            say("Drop-Knopf nicht gefunden - nehme die Items einzeln heraus.", Formatting.YELLOW);
+            return false;
+        }
+        dropKey = pageKey;
+        dropInv = inv;
+        dropWait = 0;
+        dropPending = true;
+        status = cur.label + ": Seite gedroppt (" + (drops + 1) + ") ...";
+        click(mc, p, id, SlotActionType.PICKUP);
+        return true;
     }
 
     private static void finishTake(boolean complete, String msg) {
@@ -1014,7 +1206,7 @@ public final class SpawnerLoot {
         if (msg != null) say(msg, complete ? Formatting.YELLOW : Formatting.RED);
         if (complete) emptying.remove(target); else emptying.add(target);
         finishVisit();
-        if (drops > 0) cool = 25; // Gedropptes noch einsammeln lassen, bevor das Menue schliesst
+        if (drops > 0) cool = 12; // Gedropptes kurz einsammeln lassen, bevor das Menue schliesst
     }
 
     /** Spawner schliessen und naechsten Besuch planen. */
