@@ -240,6 +240,11 @@ public final class SpawnerLoot {
     /** Das Order-Menue war nach dem Liefern noch offen und wird weiterbenutzt (statt neu /order). */
     private static boolean reused;
     private static int stableLast = -1, stableFor, confirmClicks, allClicks;
+    /** Nach einer Lieferung: Warten auf neue Knochen (Fortschritts-Signatur, Ticks ohne Fortschritt, unbekanntes Menue). */
+    private static int nextSig = -1, nextWait, unkWait;
+    private static boolean pickupTried, dumpedAfter;
+    /** Stabilitaet der Order-Liste (sie laedt nach / aktualisiert sich nach dem Liefern). */
+    private static int listSig = -1, listStable;
     private static Item delItem;
     private static int delTries, beforeCount, delStage, delMoves, delStuck, delLast;
     private static boolean dumpedSpawner, dumpedOrder, dumpedDeliver;
@@ -268,6 +273,7 @@ public final class SpawnerLoot {
 
     private static void say(String msg, Formatting color) {
         status = msg;
+        log(msg);
         if (target != null) lastInfo.put(keyOf(target), msg);
         ClientPlayerEntity p = MinecraftClient.getInstance().player;
         if (p != null) p.sendMessage(Text.literal("[Spawner-Loot] " + msg).formatted(color), false);
@@ -294,8 +300,14 @@ public final class SpawnerLoot {
         qPlayer.clear();
         delFallback = false;
         reused = false;
+        pickupTried = false;
+        dumpedAfter = false;
         sellPending = false;
         dumpedSpawner = dumpedOrder = dumpedDeliver = false;
+        try {
+            Files.deleteIfExists(FabricLoader.getInstance().getConfigDir().resolve("mapartassist").resolve("spawner-log.txt"));
+        } catch (Exception ignored) {
+        }
         say("Gestartet. Prüfe Spawner in Reichweite.", Formatting.GREEN);
     }
 
@@ -611,6 +623,17 @@ public final class SpawnerLoot {
         if (pos != null) nextVisit.put(pos, System.currentTimeMillis() + ms);
     }
 
+    /** Ablaufprotokoll nach config/mapartassist/spawner-log.txt (wird bei jedem Start neu begonnen). */
+    private static void log(String msg) {
+        try {
+            Path f = FabricLoader.getInstance().getConfigDir().resolve("mapartassist").resolve("spawner-log.txt");
+            Files.createDirectories(f.getParent());
+            Files.writeString(f, java.time.LocalTime.now().withNano(0) + " " + msg + "\n",
+                    java.nio.file.StandardOpenOption.CREATE, java.nio.file.StandardOpenOption.APPEND);
+        } catch (Exception ignored) {
+        }
+    }
+
     private static void dump(MinecraftClient mc, ClientPlayerEntity p, String file) {
         List<String> lines = new ArrayList<>();
         lines.add("Titel: " + (mc.currentScreen == null ? "?" : mc.currentScreen.getTitle().getString()));
@@ -894,7 +917,7 @@ public final class SpawnerLoot {
                 }
                 if (countItem(p, delItem) <= 0) {
                     // Gedropptes wird noch aufgesammelt: kurz warten, dann weiter liefern
-                    if (groundWait < 160 && groundItems(mc, p, delItem)) {
+                    if (groundWait < 8 && groundItems(mc, p, delItem)) { // 8 x 5 Ticks = 2 s
                         groundWait++;
                         cool = 5;
                         status = "Warte auf aufgesammelte " + delItem.getName().getString() + " ...";
@@ -907,6 +930,9 @@ public final class SpawnerLoot {
                     return;
                 }
                 groundWait = 0;
+                pickupTried = false;
+                listSig = -1;
+                listStable = 0;
                 String arg = targetOf(delItem) == 0 ? itemArg(delItem) : playerOf(delItem);
                 if (arg.isEmpty()) {
                     queue.clear();
@@ -948,10 +974,20 @@ public final class SpawnerLoot {
                     }
                     ordPending = false;
                     ordRetries = 0;
+                    listSig = -1;
+                    listStable = 0;
                     timer = 0;
                     return;
                 }
-                if (timer < (ordPages == 0 ? 8 : 4)) return; // Inhalt laedt nach
+                // Inhalt laedt nach / aktualisiert sich nach einer Lieferung: erst klicken, wenn die Liste ruhig ist
+                int sigNow = orderPageSig(p);
+                if (sigNow != listSig) {
+                    listSig = sigNow;
+                    listStable = 0;
+                } else {
+                    listStable++;
+                }
+                if (listStable < (ordPages == 0 ? 8 : 4) && timer < 60) return;
                 if (!dumpedOrder) {
                     dumpedOrder = true;
                     dump(mc, p, "order-dump.txt");
@@ -1070,7 +1106,10 @@ public final class SpawnerLoot {
         }
     }
 
-    /** Nach einer Lieferung: im Order-Menue bleiben, solange noch Items kommen oder im Inventar sind. */
+    /**
+     * Nach einer Lieferung: im Order-Menue bleiben und wieder die teuerste Order waehlen, so lange Knochen ins
+     * Inventar kommen. Kommen laenger als 2 Sekunden keine mehr, ist Schluss.
+     */
     private static void orderNextTick(MinecraftClient mc, ClientPlayerEntity p) {
         if (delItem == null) {
             ph = Ph.WAIT;
@@ -1078,13 +1117,32 @@ public final class SpawnerLoot {
         }
         int have = countItem(p, delItem);
         if (have <= 0) {
-            // Gedropptes wird noch aufgesammelt: im Menue warten (Aufsammeln geht auch bei offenem Menue)
-            if (groundItems(mc, p, delItem) && groundWait < 160) {
-                groundWait++;
-                status = "Warte auf aufgesammelte " + delItem.getName().getString() + " ...";
+            // Kurz keine Knochen: sie werden gerade wieder aufgesammelt. Ohne Fortschritt nach 2 s ist Schluss.
+            int ground = groundCount(mc, p, delItem);
+            if (ground != nextSig) {
+                nextSig = ground;
+                nextWait = 0;
+            }
+            if (++nextWait < 40) {
+                status = "Warte auf Knochen im Inventar ...";
                 return;
             }
+            if (ground > 0 && !pickupTried) { // evtl. wird bei offenem Menue nicht aufgesammelt: einmal schliessen
+                pickupTried = true;
+                nextSig = -1;
+                nextWait = 0;
+                log("Knochen liegen noch am Boden, Menue wird geschlossen zum Aufsammeln");
+                if (screenOpen(mc, p)) p.closeHandledScreen();
+                groundWait = 0;
+                ph = Ph.ORD_CMD;
+                timer = 0;
+                return;
+            }
+            say("Keine Knochen mehr im Inventar - Liefern beendet.", Formatting.GRAY);
             if (screenOpen(mc, p)) p.closeHandledScreen();
+            nextSig = -1;
+            nextWait = 0;
+            pickupTried = false;
             queue.pollFirst();
             delTries = 0;
             delFallback = false;
@@ -1093,30 +1151,46 @@ public final class SpawnerLoot {
             timer = 0;
             return;
         }
-        groundWait = 0;
-        if (!screenOpen(mc, p)) { // Menue hat sich selbst geschlossen: /order neu eingeben
+        nextSig = -1;
+        nextWait = 0;
+        pickupTried = false;
+        if (!screenOpen(mc, p)) { // evtl. nur kurz beim Menuewechsel: ein Moment abwarten, dann /order neu
+            if (++unkWait < 10) return;
+            unkWait = 0;
             ph = Ph.ORD_CMD;
             timer = 0;
             return;
         }
-        if (timer < 6) return; // Menue aktualisiert sich
+        if (++unkWait < 6) return; // Menue aktualisiert sich
+        if (!dumpedAfter) {
+            dumpedAfter = true;
+            dump(mc, p, "order-after-dump.txt"); // so sieht das Menue nach dem Liefern aus
+        }
         if (findDeliverAll(p) != null) { // direkt wieder im Liefer-Menue
+            log("Nach Lieferung: Liefer-Menue");
             reused = true;
+            unkWait = 0;
             ph = Ph.ORD_DELIVER;
             delStage = 0;
             timer = 0;
             return;
         }
         if (pickOrder(p, delItem, targetOf(delItem)) != null || findNextOrderPage(p) != null) { // Order-Liste
+            log("Nach Lieferung: Order-Liste, waehle wieder die teuerste Order");
             reused = true;
+            unkWait = 0;
             ordPages = 0;
             ordRetries = 0;
             ordPending = false;
+            listSig = -1;
+            listStable = 0;
             ph = Ph.ORD_LIST;
             timer = 0;
             return;
         }
-        if (timer > 40) { // unbekanntes Menue: schliessen und /order neu
+        if (unkWait > 40) { // unbekanntes Menue: schliessen und /order neu
+            log("Nach Lieferung: unbekanntes Menue, oeffne /order neu");
+            unkWait = 0;
             p.closeHandledScreen();
             ph = Ph.ORD_CMD;
             timer = 0;
@@ -1187,9 +1261,9 @@ public final class SpawnerLoot {
             click(mc, p, dst.id, SlotActionType.PICKUP);
             return;
         }
-        if (timer > 3600) { // 3 min
+        if (timer > 12000) { // 10 min
             dump(mc, p, "spawner-dump-fehler.txt");
-            finishTake(false, "Zeitlimit beim Leeren (Menü steht in spawner-dump-fehler.txt)");
+            finishTake(false, "Zeitlimit beim Leeren (10 min, Menü steht in spawner-dump-fehler.txt)");
             return;
         }
         if (!screenOpen(mc, p)) {
@@ -1316,17 +1390,20 @@ public final class SpawnerLoot {
         return countItem(p, cur.item(0)) + groundCount(mc, p, cur.item(0));
     }
 
-    /** So viele Knochen duerfen hoechstens am Boden liegen, bevor erst abgeliefert wird (Lag/Despawn-Schutz). */
-    private static final int MAX_GROUND = 40_000;
-
+    /**
+     * Skelett-Spawner: "Seite droppen" klicken, bis auf einer Seite zum allerersten Mal Pfeile liegen. Nur echte Pfeile
+     * beenden das Droppen (andere Gegenstaende nicht), und "leer" gilt erst nach laengerem Warten.
+     */
     private static boolean skeletonDropTick(MinecraftClient mc, ClientPlayerEntity p, ModConfig cfg) {
-        int nonEmpty = 0, sig = 0, bones = 0, other = 0;
+        Item arrow = cur.item(1);
+        int nonEmpty = 0, sig = 0, bones = 0, arrows = 0;
         for (Slot s : storage(p)) {
             ItemStack st = s.getStack();
             if (st.isEmpty()) continue;
             nonEmpty++;
             sig += st.getCount() * 31 + s.id;
-            if (cur.indexOf(st.getItem()) == 0) bones++; else other++;
+            if (st.getItem() == arrow) arrows++;
+            else if (cur.indexOf(st.getItem()) == 0) bones++;
         }
         Head h = readHead(p);
         int pageKey = ((sig * 31 + nonEmpty) * 31 + (h == null ? -1 : h.pages())) * 31 + (h == null ? 0 : h.util());
@@ -1336,7 +1413,7 @@ public final class SpawnerLoot {
             if (!changed && ++dropWait >= 10) {
                 if (boneTotal(mc, p) > dropInv) {
                     changed = true; // Knochen mehr da: Seite wurde gedroppt (zwei volle Seiten sehen gleich aus)
-                } else if (++dropTries >= 6) {
+                } else if (++dropTries >= 10) {
                     dropBroken = true;
                     dropPending = false;
                     dump(mc, p, "spawner-dump-fehler.txt");
@@ -1345,6 +1422,7 @@ public final class SpawnerLoot {
                 } else {
                     int id = findButton(p, "dropp|drop|wegwerf|auswerf|rauswerf", 44);
                     if (id >= 0) click(mc, p, id, SlotActionType.PICKUP);
+                    log("Drop-Klick wiederholt (Versuch " + dropTries + ")");
                     dropWait = 0;
                     return true;
                 }
@@ -1358,27 +1436,24 @@ public final class SpawnerLoot {
 
         if (nonEmpty == 0) {
             boolean surelyEmpty = h != null && h.util() == 0 && drops > 0;
-            if (!surelyEmpty && ++emptyWait < 30) return true; // naechste Seite laedt evtl. noch (Lag)
+            // Bei Lag ist die naechste Seite evtl. noch nicht da: lieber lange warten als zu frueh aufhoeren
+            if (++emptyWait < (surelyEmpty ? 30 : 100)) return true;
+            log("Seite leer, Auslastung " + (h == null ? "?" : h.util() + "%") + ", Seite "
+                    + (h == null ? "?" : h.page() + "/" + h.pages()));
             say("Skelett-Spawner leer (" + drops + " Seiten gedroppt).", Formatting.GREEN);
             finishTake(true, null);
             return true;
         }
         emptyWait = 0;
 
-        if (other > 0 && !cfg.lootSkeletonDropArrows) {
-            // Erste Seite mit Pfeilen: hier ist Schluss mit Droppen. Die Knochen auf dieser Seite einzeln nehmen.
+        if (arrows > 0 && !cfg.lootSkeletonDropArrows) {
+            // Allererste Seite mit Pfeilen: hier hoert das Droppen auf. Die Knochen auf dieser Seite einzeln nehmen.
             clickOnly = true;
+            log("Pfeile auf der Seite: " + arrows + " Pfeil-Stacks, " + bones + " Knochen-Stacks");
             say("Pfeile erreicht nach " + drops + " gedroppten Seiten - nehme die restlichen Knochen einzeln.", Formatting.GRAY);
             return false;
         }
 
-        // Kein "Inventar voll"-Stopp mehr: gedroppte Knochen bleiben am Boden liegen und werden beim Liefern
-        // aufgesammelt. Nur wenn extrem viel am Boden liegt, erst abliefern (und danach weitermachen).
-        int ground = groundCount(mc, p, cur.item(0));
-        if (ground > MAX_GROUND) {
-            finishTake(false, "Sehr viele Knochen am Boden (" + ground + ") - liefere erst ab, dann geht es weiter");
-            return true;
-        }
         int id = findButton(p, "dropp|drop|wegwerf|auswerf|rauswerf", 44);
         if (id < 0) {
             dropBroken = true;
@@ -1390,6 +1465,8 @@ public final class SpawnerLoot {
         dropInv = boneTotal(mc, p);
         dropWait = 0;
         dropPending = true;
+        log("Drop " + (drops + 1) + ": Seite " + (h == null ? "?" : h.page() + "/" + h.pages()) + ", Auslastung "
+                + (h == null ? "?" : h.util() + "%") + ", " + bones + " Knochen-Stacks, " + arrows + " Pfeil-Stacks");
         status = cur.label + ": Seite gedroppt (" + (drops + 1) + ") ...";
         click(mc, p, id, SlotActionType.PICKUP);
         return true;
@@ -1425,6 +1502,10 @@ public final class SpawnerLoot {
         say(n + "x " + delItem.getName().getString() + " in Order geliefert (gesamt "
                 + delivered.get(key) + ").", Formatting.GREEN);
         groundWait = 0;
+        nextSig = -1;
+        nextWait = 0;
+        unkWait = 0;
+        pickupTried = false;
         if ((countItem(p, delItem) > 0 || groundItems(mc, p, delItem)) && ++delTries < 60) {
             ph = Ph.ORD_NEXT; // im Order-Menue bleiben und gleich weiterliefern
         } else {
