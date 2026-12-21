@@ -209,6 +209,8 @@ public final class SpawnerLoot {
     private static int curStack = 1;
     private static final List<Item> orderItems = new ArrayList<>();
     private static final List<Item> sellItems = new ArrayList<>();
+    /** Items, die aus dem Spawner raus sollen (nur Leeren, kein Verkaufen/Order). */
+    private static final List<Item> takeItems = new ArrayList<>();
     /** Spawner, die noch nicht fertig geleert sind: beim naechsten Besuch egal welche Auslastung weitermachen. */
     private static final Set<BlockPos> emptying = new HashSet<>();
     private static boolean takeComplete, sellPending, dropBroken;
@@ -264,7 +266,7 @@ public final class SpawnerLoot {
     }
 
     private static boolean isExtract(Item it) {
-        return orderItems.contains(it) || sellItems.contains(it);
+        return takeItems.contains(it);
     }
 
     private static Ph afterQueue() {
@@ -773,6 +775,7 @@ public final class SpawnerLoot {
             case READ -> {
                 orderItems.clear();
                 sellItems.clear();
+                takeItems.clear();
                 Head h = readHead(p);
                 if (!dumpedSpawner) {
                     dumpedSpawner = true;
@@ -798,8 +801,8 @@ public final class SpawnerLoot {
                 int util = h == null ? -1 : h.util();
                 curStack = Math.max(1, h == null ? 1 : h.stack());
                 register(target, cur);
-                if (cfg.lootSkeletonOnly && cur != Type.SKELETON) {
-                    say(cur.label + "-Spawner übersprungen (nur Skelett-Spawner aktiv).", Formatting.GRAY);
+                if (cur != Type.SKELETON) {
+                    say(cur.label + "-Spawner übersprungen (nur Skelett-Spawner werden geleert).", Formatting.GRAY);
                     emptying.remove(target);
                     pendingNext = 30 * 60_000L;
                     ph = Ph.CLOSING;
@@ -811,7 +814,7 @@ public final class SpawnerLoot {
                 boolean own = sc != null && sc.own;
                 vTarget = own ? sc.orderTarget : cfg.lootOrderTarget;
                 vPlayer = (own ? sc.orderPlayer : cfg.lootOrderPlayer).trim();
-                vThreshold = own ? sc.threshold : cfg.lootThreshold;
+                vThreshold = cfg.lootThreshold;
                 boolean cont = emptying.contains(target); // schon angefangen: zu Ende leeren, egal wie voll
                 if (force && forced.add(target.toImmutable())) cont = true; // "jetzt pruefen": nicht auf die Schwelle warten
                 if (!cont && util >= 0 && util < vThreshold) {
@@ -821,23 +824,10 @@ public final class SpawnerLoot {
                     timer = 0;
                     return;
                 }
-                StringBuilder plan = new StringBuilder();
-                for (int i = 0; i < cur.items.length; i++) {
-                    int m = modeFor(keyOf(target), cur, i);
-                    if (m == 2) orderItems.add(cur.item(i));
-                    else if (m == 1) sellItems.add(cur.item(i));
-                    if (m > 0) plan.append(plan.length() > 0 ? ", " : "").append(cur.names[i]).append("=").append(MODE_NAMES[m]);
-                }
-                if (orderItems.isEmpty() && sellItems.isEmpty()) {
-                    say(cur.label + " " + util + " %: alles auf Zählen, nichts zu tun (Loot auf Verkaufen/Order stellen).",
-                            Formatting.YELLOW);
-                    emptying.remove(target);
-                    pendingNext = interval;
-                    ph = Ph.CLOSING;
-                    timer = 0;
-                    return;
-                }
-                say(cur.label + " " + util + " %: leere (" + plan + ") ...", Formatting.AQUA);
+                takeItems.add(cur.item(0)); // Knochen
+                if (cfg.lootSkeletonDropArrows) takeItems.add(cur.item(1)); // Modus "alles": auch Pfeile
+                say("Skelett-Spawner " + util + " %: leere ("
+                        + (cfg.lootSkeletonDropArrows ? "kompletter Inhalt" : "bis zu den ersten Pfeilen") + ") ...", Formatting.AQUA);
                 takeComplete = true;
                 dropBroken = false;
                 clickOnly = false;
@@ -1245,8 +1235,7 @@ public final class SpawnerLoot {
     /** Anzahl aller Items im Inventar, die aus dem Spawner raus sollen. */
     private static int extractInInventory(ClientPlayerEntity p) {
         int n = 0;
-        for (Item it : orderItems) n += countItem(p, it);
-        for (Item it : sellItems) n += countItem(p, it);
+        for (Item it : takeItems) n += countItem(p, it);
         return n;
     }
 
@@ -1271,14 +1260,12 @@ public final class SpawnerLoot {
             return;
         }
         // Skelett-Spawner: schnelles Seiten-Droppen (Knochen), stoppt bei der ersten Seite mit Pfeilen
-        if (cur == Type.SKELETON && cfg.lootTakeMode == 0 && !dropBroken && !clickOnly
-                && (isExtract(cur.item(0)) || cfg.lootSkeletonDropArrows)) {
+        if (cur == Type.SKELETON && !dropBroken && !clickOnly) {
             if (skeletonDropTick(mc, p, cfg)) return;
         }
         int free = freeSlots(p);
         int maxIdx = -1;
-        for (Item it : orderItems) maxIdx = Math.max(maxIdx, cur.indexOf(it));
-        for (Item it : sellItems) maxIdx = Math.max(maxIdx, cur.indexOf(it));
+        for (Item it : takeItems) maxIdx = Math.max(maxIdx, cur.indexOf(it));
 
         List<Slot> ex = new ArrayList<>();
         int nonEmpty = 0, sig = 0;
@@ -1447,11 +1434,11 @@ public final class SpawnerLoot {
         emptyWait = 0;
 
         if (arrows > 0 && !cfg.lootSkeletonDropArrows) {
-            // Allererste Seite mit Pfeilen: hier hoert das Droppen auf. Die Knochen auf dieser Seite einzeln nehmen.
-            clickOnly = true;
+            // Allererste Seite mit Pfeilen: hier wird nicht mehr gedroppt, der Spawner wird verlassen.
             log("Pfeile auf der Seite: " + arrows + " Pfeil-Stacks, " + bones + " Knochen-Stacks");
-            say("Pfeile erreicht nach " + drops + " gedroppten Seiten - nehme die restlichen Knochen einzeln.", Formatting.GRAY);
-            return false;
+            say("Erste Pfeile erreicht nach " + drops + " gedroppten Seiten - fertig.", Formatting.GREEN);
+            finishTake(true, null);
+            return true;
         }
 
         int id = findButton(p, "dropp|drop|wegwerf|auswerf|rauswerf", 44);

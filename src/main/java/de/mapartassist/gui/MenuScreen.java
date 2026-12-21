@@ -1609,54 +1609,31 @@ public class MenuScreen extends Screen {
 
     private void buildLoot() {
         ModConfig cfg = ModConfig.get();
-        SpawnerLoot.Type[] types = SpawnerLoot.Type.values();
-        for (int i = 0; i < types.length; i++) {
-            final SpawnerLoot.Type t = types[i];
-            int y = cy + 20 + i * 24;
-            for (int k = 0; k < t.items.length; k++) {
-                final int idx = k;
-                controls.add(new Btn(cx + 92 + k * 100, y, 98, 20,
-                        () -> t.names[idx] + ": " + SpawnerLoot.MODE_NAMES[SpawnerLoot.mode(t, idx)],
-                        () -> {
-                            SpawnerLoot.setMode(t, idx, (SpawnerLoot.mode(t, idx) + 1) % 3);
-                            ModConfig.save();
-                        }));
-            }
-        }
-
-        int gx = cx + 312, gw = cw - 302 - 20;
-        controls.add(new Tog(gx - 6, cy + 20, gw + 12, "Loot-Makro läuft",
+        int gx = cx + 12, gw = cw - 24;
+        controls.add(new Tog(cx + 6, cy + 20, cw - 12, "Skelett-Spawner-Makro läuft",
                 () -> SpawnerLoot.running(), v -> SpawnerLoot.set(client, v)));
-        String[] tn = {"Teuerste Order (alle)", "Spieler: teuerste", "Spieler: billigste"};
-        controls.add(new Btn(gx, cy + 46, gw, 18, () -> tn[cfg.lootOrderTarget],
-                () -> { cfg.lootOrderTarget = (cfg.lootOrderTarget + 1) % 3; ModConfig.save(); }));
-        TextFieldWidget pf = addField(new TextFieldWidget(textRenderer, gx, cy + 68, gw, 18, Text.literal("Spielername")));
-        pf.setMaxLength(16);
-        pf.setText(cfg.lootOrderPlayer);
-        pf.setChangedListener(t -> cfg.lootOrderPlayer = t.trim());
-        controls.add(new Sld(gx, cy + 94, gw, "Leeren ab Auslastung", " %", 10, 100,
+        controls.add(new Btn(gx, cy + 50, gw, 20,
+                () -> cfg.lootSkeletonDropArrows ? "Droppen: kompletter Spawner-Inhalt (auch Pfeile)"
+                        : "Droppen: nur bis zu den ersten Pfeilen",
+                () -> { cfg.lootSkeletonDropArrows = !cfg.lootSkeletonDropArrows; ModConfig.save(); }));
+        controls.add(new Sld(gx, cy + 78, gw, "Leeren ab Auslastung", " %", 10, 100,
                 () -> Math.max(10, Math.min(100, cfg.lootThreshold)), v -> cfg.lootThreshold = v));
-        controls.add(new Sld(gx, cy + 124, gw, "Erneut prüfen nach", " min", 1, 60,
+        controls.add(new Sld(gx, cy + 108, gw, "Erneut prüfen nach", " min", 1, 60,
                 () -> Math.max(1, Math.min(60, cfg.lootIntervalMin)), v -> cfg.lootIntervalMin = v));
-        controls.add(new Btn(gx, cy + 152, gw, 16,
-                () -> cfg.lootTakeMode == 0 ? "Entnahme: Seite droppen" : "Entnahme: Shift-Klick",
-                () -> { cfg.lootTakeMode = (cfg.lootTakeMode + 1) % 2; ModConfig.save(); }));
         int hw = (gw - 4) / 2;
-        controls.add(new Btn(gx, cy + 172, hw, 14, () -> "Jetzt leeren", () -> {
+        controls.add(new Btn(gx, cy + 142, hw, 18, () -> "Jetzt leeren", () -> {
             SpawnerLoot.visitNow();
             client.setScreen(null); // Menue zu, sonst wartet das Makro auf freie Sicht
         }));
-        controls.add(new Btn(gx + hw + 4, cy + 172, gw - hw - 4, 14, () -> "Mehr …",
-                () -> client.setScreen(new LootOptionsScreen(this))));
+        controls.add(new Btn(gx + hw + 4, cy + 142, gw - hw - 4, 18, () -> "Spawner in der Nähe suchen", () -> {
+            int n = SpawnerLoot.scanNearby(client);
+            SpawnerLoot.status = n + " neue Spawner in Reichweite gefunden.";
+        }));
     }
 
     private void renderLoot(DrawContext ctx) {
-        SpawnerLoot.Type[] types = SpawnerLoot.Type.values();
-        for (int i = 0; i < types.length; i++) {
-            int y = cy + 20 + i * 24;
-            text(ctx, types[i].label, cx + 10, y + 3, 0xFFDDDDE6);
-            text(ctx, String.format("%.1f h", types[i].hours).replace('.', ','), cx + 10, y + 12, 0xFF777783);
-        }
+        drawWrapped(ctx, "Nur Leeren: Die Seiten werden mit \"Ganze Seite droppen\" auf den Boden gedroppt. Verkaufen und Order sind aus.",
+                cx + 12, cy + 166, cw - 24, 0xFF777783);
         String st = SpawnerLoot.status;
         text(ctx, st == null ? "" : shorten(st, 95), cx, top + H - 24, 0xFFFFD866);
     }
@@ -2593,10 +2570,7 @@ public class MenuScreen extends Screen {
             case PESP -> card(ctx, cx, cy - 4, cw, 194, "Spieler-ESP (Umrisse durch Wände)");
             case RTP -> card(ctx, cx, cy - 4, cw, 194, "Auto-RTP (/rtp, bis ein Spieler in Reichweite ist)");
             case ELYTRA -> card(ctx, cx, cy - 4, cw, 120, "Elytra");
-            case LOOT -> {
-                card(ctx, cx, cy - 4, 296, 194, "Was passiert mit dem Loot?");
-                card(ctx, cx + 302, cy - 4, cw - 302, 194, "Order & Zeiten");
-            }
+            case LOOT -> card(ctx, cx, cy - 4, cw, 194, "Skelett-Spawner leeren");
             case ESPSTYLE -> {
                 card(ctx, cx, cy - 4, 284, 194, "Farbe");
                 card(ctx, cx + 294, cy - 4, cw - 294, 194, "Leuchten (Glow)");
