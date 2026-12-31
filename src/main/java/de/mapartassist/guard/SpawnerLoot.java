@@ -228,7 +228,7 @@ public final class SpawnerLoot {
 
     /** Schnelles Seiten-Droppen (Skelett): wartet nach jedem Klick, bis sich die Seite geaendert hat. */
     private static boolean dropPending, clickOnly;
-    private static int dropKey, dropInv, dropWait, dropTries, emptyWait;
+    private static int dropKey, dropInv, dropWait, dropTries, emptyWait, cursorWait;
     /** Order-Liste durchblaettern. */
     private static boolean ordPending;
     private static int ordPages, ordSigBefore, ordRetries, groundWait;
@@ -1242,6 +1242,9 @@ public final class SpawnerLoot {
     private static void takeTick(MinecraftClient mc, ClientPlayerEntity p, ModConfig cfg) {
         // Haengt nach einem Klick ein Stack am Mauszeiger, sofort in einen freien Slot legen
         if (!p.currentScreenHandler.getCursorStack().isEmpty()) {
+            // Nach dem Klick auf den Drop-Knopf haengt er kurz (bis der Server korrigiert) am Mauszeiger. Das ist
+            // KEIN volles Inventar: einfach abwarten.
+            if (cur == Type.SKELETON && !dropBroken && cursorWait++ < 40) return;
             Slot dst = freePlayerSlot(p);
             if (dst == null) {
                 finishTake(false, "Inventar voll - liefere erst ab");
@@ -1250,6 +1253,7 @@ public final class SpawnerLoot {
             click(mc, p, dst.id, SlotActionType.PICKUP);
             return;
         }
+        cursorWait = 0;
         if (timer > 12000) { // 10 min
             dump(mc, p, "spawner-dump-fehler.txt");
             finishTake(false, "Zeitlimit beim Leeren (10 min, Menü steht in spawner-dump-fehler.txt)");
@@ -1382,15 +1386,18 @@ public final class SpawnerLoot {
      * beenden das Droppen (andere Gegenstaende nicht), und "leer" gilt erst nach laengerem Warten.
      */
     private static boolean skeletonDropTick(MinecraftClient mc, ClientPlayerEntity p, ModConfig cfg) {
-        Item arrow = cur.item(1);
         int nonEmpty = 0, sig = 0, bones = 0, arrows = 0;
+        java.util.TreeMap<String, Integer> ids = new java.util.TreeMap<>();
         for (Slot s : storage(p)) {
             ItemStack st = s.getStack();
             if (st.isEmpty()) continue;
             nonEmpty++;
             sig += st.getCount() * 31 + s.id;
-            if (st.getItem() == arrow) arrows++;
-            else if (cur.indexOf(st.getItem()) == 0) bones++;
+            String id = Registries.ITEM.getId(st.getItem()).toString(); // z. B. minecraft:bone / minecraft:arrow
+            ids.merge(id, 1, Integer::sum);
+            String path = Registries.ITEM.getId(st.getItem()).getPath();
+            if (path.contains("arrow")) arrows++;
+            else if (path.equals("bone")) bones++;
         }
         Head h = readHead(p);
         int pageKey = ((sig * 31 + nonEmpty) * 31 + (h == null ? -1 : h.pages())) * 31 + (h == null ? 0 : h.util());
@@ -1400,12 +1407,10 @@ public final class SpawnerLoot {
             if (!changed && ++dropWait >= 10) {
                 if (boneTotal(mc, p) > dropInv) {
                     changed = true; // Knochen mehr da: Seite wurde gedroppt (zwei volle Seiten sehen gleich aus)
-                } else if (++dropTries >= 10) {
-                    dropBroken = true;
-                    dropPending = false;
+                } else if (++dropTries >= 30) {
                     dump(mc, p, "spawner-dump-fehler.txt");
-                    say("Seite droppen wirkt nicht - nehme die Items einzeln heraus.", Formatting.YELLOW);
-                    return false;
+                    finishTake(false, "Seite droppen wirkt nicht (siehe spawner-dump-fehler.txt) - versuche es gleich nochmal");
+                    return true;
                 } else {
                     int id = findButton(p, "dropp|drop|wegwerf|auswerf|rauswerf", 44);
                     if (id >= 0) click(mc, p, id, SlotActionType.PICKUP);
@@ -1423,10 +1428,23 @@ public final class SpawnerLoot {
 
         if (nonEmpty == 0) {
             boolean surelyEmpty = h != null && h.util() == 0 && drops > 0;
-            // Bei Lag ist die naechste Seite evtl. noch nicht da: lieber lange warten als zu frueh aufhoeren
-            if (++emptyWait < (surelyEmpty ? 30 : 100)) return true;
+            boolean mayHaveMore = h != null && !surelyEmpty && (h.util() > 0 || h.pages() > 1);
+            emptyWait++;
+            if (mayHaveMore && emptyWait % 40 == 0 && emptyWait < 400) {
+                // Seite leer, aber der Spawner ist laut Auslastung/Seitenzahl nicht leer: Seite wechseln
+                int id = h.page() > 1 ? findButton(p, "zurück|zurueck|vorher|prev|back", -1)
+                        : findButton(p, "näch|naech|next|weiter", 41);
+                log("Leere Seite, Auslastung " + h.util() + "%, Seite " + h.page() + "/" + h.pages() + " - wechsle Seite");
+                if (id >= 0) click(mc, p, id, SlotActionType.PICKUP);
+                return true;
+            }
+            if (emptyWait < (surelyEmpty ? 30 : mayHaveMore ? 400 : 100)) return true;
             log("Seite leer, Auslastung " + (h == null ? "?" : h.util() + "%") + ", Seite "
                     + (h == null ? "?" : h.page() + "/" + h.pages()));
+            if (mayHaveMore) {
+                finishTake(false, "Seite leer, aber Auslastung " + h.util() + " % - versuche es gleich nochmal");
+                return true;
+            }
             say("Skelett-Spawner leer (" + drops + " Seiten gedroppt).", Formatting.GREEN);
             finishTake(true, null);
             return true;
@@ -1435,7 +1453,7 @@ public final class SpawnerLoot {
 
         if (arrows > 0 && !cfg.lootSkeletonDropArrows) {
             // Allererste Seite mit Pfeilen: hier wird nicht mehr gedroppt, der Spawner wird verlassen.
-            log("Pfeile auf der Seite: " + arrows + " Pfeil-Stacks, " + bones + " Knochen-Stacks");
+            log("Pfeile gefunden: " + ids);
             say("Erste Pfeile erreicht nach " + drops + " gedroppten Seiten - fertig.", Formatting.GREEN);
             finishTake(true, null);
             return true;
@@ -1443,17 +1461,16 @@ public final class SpawnerLoot {
 
         int id = findButton(p, "dropp|drop|wegwerf|auswerf|rauswerf", 44);
         if (id < 0) {
-            dropBroken = true;
             dump(mc, p, "spawner-dump-fehler.txt");
-            say("Drop-Knopf nicht gefunden - nehme die Items einzeln heraus.", Formatting.YELLOW);
-            return false;
+            finishTake(false, "Drop-Knopf nicht gefunden (siehe spawner-dump-fehler.txt)");
+            return true;
         }
         dropKey = pageKey;
         dropInv = boneTotal(mc, p);
         dropWait = 0;
         dropPending = true;
         log("Drop " + (drops + 1) + ": Seite " + (h == null ? "?" : h.page() + "/" + h.pages()) + ", Auslastung "
-                + (h == null ? "?" : h.util() + "%") + ", " + bones + " Knochen-Stacks, " + arrows + " Pfeil-Stacks");
+                + (h == null ? "?" : h.util() + "%") + ", Items " + ids);
         status = cur.label + ": Seite gedroppt (" + (drops + 1) + ") ...";
         click(mc, p, id, SlotActionType.PICKUP);
         return true;

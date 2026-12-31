@@ -31,12 +31,16 @@ import java.util.Set;
 public final class SellMacro {
     private SellMacro() {}
 
-    private enum State { IDLE, PRE, OPEN, MOVE, CLOSE, DELAY, RETRY }
+    private enum State { IDLE, PRE, OPEN, MOVE, CONFIRM, SOLD, NEXT, CLOSE, DELAY, RETRY }
 
     private static State state = State.IDLE;
     private static int timer;
     private static final Deque<Integer> queue = new ArrayDeque<>();
     private static int movedItems, cycles, totalBefore, failStreak, stallStreak, retryTicks;
+    /** Slot des gruenen Hakens im /sell-Menue (-1 = nicht gefunden, dann wird wie frueher durch Schliessen verkauft). */
+    private static int btnId = -1, clickTries, idleTicks;
+    /** So lange (Ticks) bleibt das Menue offen, wenn nichts mehr zu verkaufen da ist, damit neue Items gleich rein koennen. */
+    private static final int STAY_TICKS = 40;
         public static String status = "";
 
     public static boolean running() { return state != State.IDLE; }
@@ -169,6 +173,45 @@ public final class SellMacro {
         }
     }
 
+    private static boolean inMenu(Slot s) {
+        return !(s.inventory instanceof PlayerInventory);
+    }
+
+    /** Gruener Haken: der letzte nicht leere Slot des Menues, der kein Verkaufs-Item ist (Name "Verkauf/Bestaetigen" bevorzugt). */
+    private static int findSellButton(ClientPlayerEntity p) {
+        Set<Item> f = filter();
+        int last = -1, named = -1;
+        for (Slot s : p.currentScreenHandler.slots) {
+            if (!inMenu(s)) continue;
+            ItemStack st = s.getStack();
+            if (st.isEmpty() || f.contains(st.getItem())) continue;
+            last = s.id;
+            String n = st.getName().getString().toLowerCase(java.util.Locale.ROOT);
+            if (n.matches(".*(verkauf|bestätig|bestaetig|confirm|sell|accept|abschlie).*")) named = s.id;
+        }
+        return named >= 0 ? named : last;
+    }
+
+    /** Alle Stacks im Menue ausser dem Haken. */
+    private static int itemsInMenu(ClientPlayerEntity p) {
+        int n = 0;
+        for (Slot s : p.currentScreenHandler.slots) {
+            if (inMenu(s) && s.id != btnId && !s.getStack().isEmpty()) n++;
+        }
+        return n;
+    }
+
+    private static int fillQueue(ClientPlayerEntity p) {
+        Set<Item> f = filter();
+        queue.clear();
+        for (Slot s : p.currentScreenHandler.slots) {
+            if (!(s.inventory instanceof PlayerInventory)) continue;
+            ItemStack st = s.getStack();
+            if (!st.isEmpty() && f.contains(st.getItem())) queue.add(s.id);
+        }
+        return queue.size();
+    }
+
     private static void inner(MinecraftClient client) {
         ClientPlayerEntity p = client.player;
         ModConfig cfg = ModConfig.get();
@@ -200,20 +243,17 @@ public final class SellMacro {
             }
             case OPEN -> {
                 if (screenOpen(client, p) && timer >= 1) {
-                    Set<Item> f = filter();
-                    queue.clear();
-                    for (Slot s : p.currentScreenHandler.slots) {
-                        if (!(s.inventory instanceof PlayerInventory)) continue;
-                        ItemStack st = s.getStack();
-                        if (!st.isEmpty() && f.contains(st.getItem())) queue.add(s.id);
-                    }
-                    if (queue.isEmpty()) {
-                        MinecraftClient mc0 = client;
-                        if (p != null && screenOpen(mc0, p)) p.closeHandledScreen();
+                    btnId = findSellButton(p);
+                    if (btnId < 0 && timer < 8) return; // Menue laedt evtl. noch
+                    if (fillQueue(p) == 0) {
+                        if (screenOpen(client, p)) p.closeHandledScreen();
                         finishDone();
                         return;
                     }
+                    if (btnId < 0) dump(client); // Haken nicht gefunden: wie frueher durch Schliessen verkaufen
                     totalBefore = sellableTotal(p);
+                    clickTries = 0;
+                    idleTicks = 0;
                     state = State.MOVE;
                     timer = 0;
                 } else if (timer > 40) {
@@ -246,8 +286,63 @@ public final class SellMacro {
                 movedItems += moved;
                 cycles++;
                 status = "Verkaufe … Durchgang " + cycles + ", bisher " + movedItems + " Items";
-                state = State.CLOSE;
+                state = btnId >= 0 ? State.CONFIRM : State.CLOSE;
                 timer = 0;
+            }
+            case CONFIRM -> { // Items sind im Menue: gruenen Haken druecken
+                if (!screenOpen(client, p)) {
+                    retryLater("Menü wurde geschlossen");
+                    return;
+                }
+                if (timer < 3) return; // Server die Items verbuchen lassen
+                if (btnId >= p.currentScreenHandler.slots.size() || p.currentScreenHandler.slots.get(btnId).getStack().isEmpty()) {
+                    retryLater("Grüner Haken nicht mehr da");
+                    return;
+                }
+                client.interactionManager.clickSlot(p.currentScreenHandler.syncId, btnId, 0, SlotActionType.PICKUP, p);
+                clickTries = 1;
+                state = State.SOLD;
+                timer = 0;
+            }
+            case SOLD -> { // warten, bis das Menue leer ist (= verkauft)
+                if (!screenOpen(client, p)) { // Menue hat sich selbst geschlossen
+                    state = State.DELAY;
+                    timer = 0;
+                    return;
+                }
+                if (itemsInMenu(p) == 0) {
+                    state = State.NEXT;
+                    timer = 0;
+                    idleTicks = 0;
+                } else if (timer >= 20) {
+                    if (clickTries < 3) {
+                        client.interactionManager.clickSlot(p.currentScreenHandler.syncId, btnId, 0, SlotActionType.PICKUP, p);
+                        clickTries++;
+                        timer = 0;
+                    } else {
+                        retryLater("Grüner Haken verkauft nicht");
+                    }
+                }
+            }
+            case NEXT -> { // im Menue bleiben: neue Items sofort hineinschieben und wieder verkaufen
+                if (!screenOpen(client, p)) {
+                    state = State.DELAY;
+                    timer = 0;
+                    return;
+                }
+                if (countSellable(p) > 0 && fillQueue(p) > 0) {
+                    totalBefore = sellableTotal(p);
+                    clickTries = 0;
+                    idleTicks = 0;
+                    state = State.MOVE;
+                    timer = 0;
+                    return;
+                }
+                if (!cfg.cellRepeat || ++idleTicks >= STAY_TICKS) {
+                    p.closeHandledScreen();
+                    state = State.DELAY;
+                    timer = 0;
+                }
             }
             case CLOSE -> {
                 if (timer >= 1) {
