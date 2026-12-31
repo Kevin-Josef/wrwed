@@ -1609,31 +1609,52 @@ public class MenuScreen extends Screen {
 
     private void buildLoot() {
         ModConfig cfg = ModConfig.get();
-        int gx = cx + 12, gw = cw - 24;
-        controls.add(new Tog(cx + 6, cy + 20, cw - 12, "Skelett-Spawner-Makro läuft",
+        int gx = cx + 12, gw = cw - 24, hw = (gw - 4) / 2;
+        controls.add(new Tog(cx + 6, cy + 12, cw - 12, "Skelett-Spawner-Makro läuft",
                 () -> SpawnerLoot.running(), v -> SpawnerLoot.set(client, v)));
-        controls.add(new Btn(gx, cy + 50, gw, 20,
+        controls.add(new Btn(gx, cy + 36, gw, 18,
                 () -> cfg.lootSkeletonDropArrows ? "Droppen: kompletter Spawner-Inhalt (auch Pfeile)"
                         : "Droppen: nur bis zu den ersten Pfeilen",
                 () -> { cfg.lootSkeletonDropArrows = !cfg.lootSkeletonDropArrows; ModConfig.save(); }));
-        controls.add(new Sld(gx, cy + 78, gw, "Leeren ab Auslastung", " %", 10, 100,
+        controls.add(new Tog(cx + 6, cy + 58, cw - 12, "Bones danach in eine Order liefern",
+                () -> cfg.lootSkeletonOrder, v -> { cfg.lootSkeletonOrder = v; ModConfig.save(); }));
+        controls.add(new Btn(gx, cy + 82, hw, 18,
+                () -> cfg.lootOrderTarget == 1 ? "Ziel: Order eines Spielers" : "Ziel: teuerste Bone-Order",
+                () -> {
+                    cfg.lootOrderTarget = cfg.lootOrderTarget == 1 ? 0 : 1;
+                    ModConfig.save();
+                    clearAndInit();
+                }));
+        if (cfg.lootOrderTarget == 1) {
+            TextFieldWidget pf = addField(new TextFieldWidget(textRenderer, gx + hw + 4, cy + 82, gw - hw - 4, 18,
+                    Text.literal("Spielername")));
+            pf.setMaxLength(16);
+            pf.setText(cfg.lootOrderPlayer == null ? "" : cfg.lootOrderPlayer);
+            pf.setChangedListener(t -> { cfg.lootOrderPlayer = t.trim(); ModConfig.save(); });
+        }
+        controls.add(new Sld(gx, cy + 106, hw, "Leeren ab", " %", 10, 100,
                 () -> Math.max(10, Math.min(100, cfg.lootThreshold)), v -> cfg.lootThreshold = v));
-        controls.add(new Sld(gx, cy + 108, gw, "Erneut prüfen nach", " min", 1, 60,
+        controls.add(new Sld(gx + hw + 4, cy + 106, gw - hw - 4, "Prüfen alle", " min", 1, 60,
                 () -> Math.max(1, Math.min(60, cfg.lootIntervalMin)), v -> cfg.lootIntervalMin = v));
-        int hw = (gw - 4) / 2;
-        controls.add(new Btn(gx, cy + 142, hw, 18, () -> "Jetzt leeren", () -> {
+        controls.add(new Btn(gx, cy + 138, hw, 18, () -> "Jetzt leeren", () -> {
             SpawnerLoot.visitNow();
             client.setScreen(null); // Menue zu, sonst wartet das Makro auf freie Sicht
         }));
-        controls.add(new Btn(gx + hw + 4, cy + 142, gw - hw - 4, 18, () -> "Spawner in der Nähe suchen", () -> {
+        controls.add(new Btn(gx + hw + 4, cy + 138, gw - hw - 4, 18, () -> "Spawner in der Nähe suchen", () -> {
             int n = SpawnerLoot.scanNearby(client);
             SpawnerLoot.status = n + " neue Spawner in Reichweite gefunden.";
         }));
     }
 
     private void renderLoot(DrawContext ctx) {
-        drawWrapped(ctx, "Nur Leeren: Die Seiten werden mit \"Ganze Seite droppen\" auf den Boden gedroppt. Verkaufen und Order sind aus.",
-                cx + 12, cy + 166, cw - 24, 0xFF777783);
+        ModConfig c = ModConfig.get();
+        if (c.lootOrderTarget == 1 && c.lootSkeletonOrder) {
+            drawWrapped(ctx, "Gibt es keine Order des Spielers, wird in die teuerste Bone-Order geliefert. Ende: 3 Sekunden keine neuen Bones.",
+                    cx + 12, cy + 162, cw - 24, 0xFF777783);
+        } else {
+            drawWrapped(ctx, "Seiten werden mit \"Ganze Seite droppen\" gedroppt, die Bones aufgesammelt und per /order geliefert. Ende: 3 Sekunden keine neuen Bones.",
+                    cx + 12, cy + 162, cw - 24, 0xFF777783);
+        }
         String st = SpawnerLoot.status;
         text(ctx, st == null ? "" : shorten(st, 95), cx, top + H - 24, 0xFFFFD866);
     }

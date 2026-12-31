@@ -42,7 +42,13 @@ public final class SellMacro {
     /** So lange (Ticks) bleibt das Menue offen, wenn nichts mehr zu verkaufen da ist, damit neue Items gleich rein koennen. */
     private static final int STAY_TICKS = 40;
     /** Der Server nimmt nur wenige Klicks pro Tick an: so viele Shift-Klicks pro Tick (sinkt auf 1, wenn welche verworfen werden). */
-    private static int perTick = 2, sentClicks, menuBefore, rounds, soldTotal;
+    private static int sentClicks, menuBefore, rounds, soldTotal;
+    /** Abstand (Ticks) zwischen zwei Klicks; wird verdoppelt (max 16), wenn der Server Klicks verwirft. */
+    private static int moveGap = 2, moveCd, holdSlot = -1;
+    /** true: Stack aufnehmen und in einen freien Menue-Slot legen, statt Shift-Klick. */
+    private static boolean pickupMode;
+    /** So viele Stacks pro Runde, danach wird mit dem Server abgeglichen. */
+    private static final int ROUND = 6;
         public static String status = "";
 
     public static boolean running() { return state != State.IDLE; }
@@ -121,7 +127,8 @@ public final class SellMacro {
         }
         movedItems = 0;
         cycles = 0;
-        perTick = 2;
+        moveGap = 2;
+        pickupMode = false;
         failStreak = 0;
         stallStreak = 0;
         queue.clear();
@@ -222,6 +229,13 @@ public final class SellMacro {
         return n;
     }
 
+    private static int firstFreeMenuSlot(ClientPlayerEntity p) {
+        for (Slot s : p.currentScreenHandler.slots) {
+            if (inMenu(s) && s.id != btnId && s.getStack().isEmpty()) return s.id;
+        }
+        return -1;
+    }
+
     private static int menuItemTotal(ClientPlayerEntity p) {
         int n = 0;
         for (Slot s : p.currentScreenHandler.slots) {
@@ -237,6 +251,8 @@ public final class SellMacro {
         while (queue.size() > free) queue.pollLast();
         menuBefore = itemsInMenu(p);
         sentClicks = 0;
+        moveCd = 0;
+        holdSlot = -1;
         return queue.size();
     }
 
@@ -305,31 +321,62 @@ public final class SellMacro {
                     retryLater("Menü wurde geschlossen");
                     return;
                 }
-                // Langsam hineinschieben: der Server verwirft sonst die meisten Klicks eines Ticks
-                int syncId = p.currentScreenHandler.syncId;
-                for (int i = 0; i < perTick && !queue.isEmpty(); i++) {
-                    int id = queue.poll();
-                    if (p.currentScreenHandler.slots.get(id).getStack().isEmpty()) continue;
-                    client.interactionManager.clickSlot(syncId, id, 0, SlotActionType.QUICK_MOVE, p);
-                    sentClicks++;
+                if (moveCd > 0) {
+                    moveCd--;
+                    return;
                 }
-                if (queue.isEmpty()) {
+                if (holdSlot < 0 && (sentClicks >= ROUND || queue.isEmpty())) {
                     state = State.SETTLE;
                     timer = 0;
+                    return;
                 }
+                int syncId = p.currentScreenHandler.syncId;
+                if (!pickupMode) {
+                    // Ein Shift-Klick auf einmal, mit Abstand: der Server verwirft sonst die meisten
+                    int id = queue.poll();
+                    if (p.currentScreenHandler.slots.get(id).getStack().isEmpty()) return;
+                    client.interactionManager.clickSlot(syncId, id, 0, SlotActionType.QUICK_MOVE, p);
+                    sentClicks++;
+                } else if (holdSlot < 0) { // Stack aufnehmen
+                    int id = queue.poll();
+                    if (p.currentScreenHandler.slots.get(id).getStack().isEmpty()) return;
+                    int free = firstFreeMenuSlot(p);
+                    if (free < 0) {
+                        queue.clear();
+                        return;
+                    }
+                    client.interactionManager.clickSlot(syncId, id, 0, SlotActionType.PICKUP, p);
+                    holdSlot = free;
+                } else { // und in den freien Menue-Slot legen
+                    client.interactionManager.clickSlot(syncId, holdSlot, 0, SlotActionType.PICKUP, p);
+                    holdSlot = -1;
+                    sentClicks++;
+                }
+                moveCd = Math.max(0, moveGap - 1);
             }
             case SETTLE -> { // abwarten, bis Server und Anzeige uebereinstimmen, dann pruefen was wirklich im Menue liegt
                 if (!screenOpen(client, p)) {
                     retryLater("Menü wurde geschlossen");
                     return;
                 }
-                if (timer < 6) return;
+                if (timer < 6 || (!p.currentScreenHandler.getCursorStack().isEmpty() && timer < 40)) return;
                 int inMenuNow = itemsInMenu(p);
-                if (sentClicks > 0 && inMenuNow - menuBefore < sentClicks && perTick > 1) {
-                    perTick = 1; // Server hat Klicks verworfen: ab jetzt einzeln
-                    log("Klicks verworfen: " + (inMenuNow - menuBefore) + " von " + sentClicks + " angenommen, ab jetzt 1 pro Tick");
+                int accepted = inMenuNow - menuBefore;
+                boolean giveUp = false;
+                if (sentClicks > 0 && accepted < sentClicks) {
+                    log("Server hat Klicks verworfen: " + accepted + " von " + sentClicks + " angenommen ("
+                            + (pickupMode ? "Aufnehmen/Ablegen" : "Shift-Klick") + ", Abstand " + moveGap + " Ticks)");
+                    if (moveGap < 16) {
+                        moveGap *= 2;
+                    } else if (!pickupMode) {
+                        pickupMode = true; // Shift-Klick geht nicht: Stack aufnehmen und ablegen
+                        moveGap = 2;
+                        log("Wechsle auf Aufnehmen/Ablegen");
+                    } else if (accepted <= 0) {
+                        giveUp = true; // auch das geht nicht: verkaufen, was im Menue liegt
+                    }
                 }
-                if (countSellable(p) > 0 && freeMenuSlots(p) > 0 && rounds < 12) {
+                if (!giveUp && countSellable(p) > 0 && freeMenuSlots(p) > 0 && rounds < 24) {
                     rounds++;
                     if (prepareMoves(p) > 0) {
                         state = State.MOVE;

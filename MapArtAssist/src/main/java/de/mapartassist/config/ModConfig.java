@@ -192,6 +192,8 @@ public class ModConfig {
     public boolean lootSkeletonOnly = true;
     /** Skelett: false = bei der ersten Seite mit Pfeilen aufhoeren (Seite wird nicht gedroppt), true = auch diese Seite droppen. */
     public boolean lootSkeletonDropArrows = false;
+    /** Skelett-Spawner: gesammelte Knochen nach dem Leeren in eine Order liefern. */
+    public boolean lootSkeletonOrder = true;
     /** Spawner-Loot: Einstellungen je einzelnem Spawner (Schluessel "x,y,z"). */
     public Map<String, SpawnerCfg> lootSpawners = new LinkedHashMap<>();
 

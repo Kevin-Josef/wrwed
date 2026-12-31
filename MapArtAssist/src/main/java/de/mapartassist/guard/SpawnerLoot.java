@@ -825,6 +825,7 @@ public final class SpawnerLoot {
                     return;
                 }
                 takeItems.add(cur.item(0)); // Knochen
+                if (cfg.lootSkeletonOrder) orderItems.add(cur.item(0)); // Knochen danach in eine Order liefern
                 if (cfg.lootSkeletonDropArrows) takeItems.add(cur.item(1)); // Modus "alles": auch Pfeile
                 say("Skelett-Spawner " + util + " %: leere ("
                         + (cfg.lootSkeletonDropArrows ? "kompletter Inhalt" : "bis zu den ersten Pfeilen") + ") ...", Formatting.AQUA);
@@ -907,7 +908,7 @@ public final class SpawnerLoot {
                 }
                 if (countItem(p, delItem) <= 0) {
                     // Gedropptes wird noch aufgesammelt: kurz warten, dann weiter liefern
-                    if (groundWait < 8 && groundItems(mc, p, delItem)) { // 8 x 5 Ticks = 2 s
+                    if (groundWait < 12 && groundItems(mc, p, delItem)) { // 12 x 5 Ticks = 3 s
                         groundWait++;
                         cool = 5;
                         status = "Warte auf aufgesammelte " + delItem.getName().getString() + " ...";
@@ -923,14 +924,8 @@ public final class SpawnerLoot {
                 pickupTried = false;
                 listSig = -1;
                 listStable = 0;
-                String arg = targetOf(delItem) == 0 ? itemArg(delItem) : playerOf(delItem);
-                if (arg.isEmpty()) {
-                    queue.clear();
-                    say("Kein Spielername für die Order eingestellt.", Formatting.RED);
-                    ph = afterQueue();
-                    timer = 0;
-                    return;
-                }
+                // Ziel "Spieler" ohne Namen: wie "teuerste Order" behandeln
+                String arg = (targetOf(delItem) == 0 || playerOf(delItem).isEmpty()) ? itemArg(delItem) : playerOf(delItem);
                 p.networkHandler.sendChatCommand("order " + arg);
                 ordPages = 0;
                 ordRetries = 0;
@@ -985,6 +980,7 @@ public final class SpawnerLoot {
                 Slot best = pickOrder(p, delItem, targetOf(delItem));
                 if (best == null) { // nur Bone Blocks / Bone Meal o. ae. auf dieser Seite: weiterblaettern
                     Slot next = findNextOrderPage(p);
+                    if (next == null && ordPages == 0 && timer < 100) return; // Liste laedt evtl. noch (leer + Platzhalter)
                     if (next == null || ordPages >= 40) {
                         noOrder(mc, p, "Keine passende Order für " + delItem.getName().getString() + " gefunden");
                         return;
@@ -1113,7 +1109,7 @@ public final class SpawnerLoot {
                 nextSig = ground;
                 nextWait = 0;
             }
-            if (++nextWait < 40) {
+            if (++nextWait < 60) { // 3 Sekunden ohne neue Knochen = Ende
                 status = "Warte auf Knochen im Inventar ...";
                 return;
             }
