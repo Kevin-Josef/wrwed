@@ -2591,7 +2591,7 @@ public class MenuScreen extends Screen {
             case PESP -> card(ctx, cx, cy - 4, cw, 194, "Spieler-ESP (Umrisse durch Wände)");
             case RTP -> card(ctx, cx, cy - 4, cw, 194, "Auto-RTP (/rtp, bis ein Spieler in Reichweite ist)");
             case ELYTRA -> card(ctx, cx, cy - 4, cw, 120, "Elytra");
-            case LOOT -> card(ctx, cx, cy - 4, cw, 194, "Skelett-Spawner leeren");
+            case LOOT -> card(ctx, cx, cy - 4, cw, 194, "Skelett-Spawner leeren  ·  v1.28.1");
             case ESPSTYLE -> {
                 card(ctx, cx, cy - 4, 284, 194, "Farbe");
                 card(ctx, cx + 294, cy - 4, cw - 294, 194, "Leuchten (Glow)");

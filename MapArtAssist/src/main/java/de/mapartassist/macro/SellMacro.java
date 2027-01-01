@@ -41,7 +41,6 @@ public final class SellMacro {
     private static int btnId = -1, clickTries, idleTicks;
     /** So lange (Ticks) bleibt das Menue offen, wenn nichts mehr zu verkaufen da ist, damit neue Items gleich rein koennen. */
     private static final int STAY_TICKS = 40;
-    /** Der Server nimmt nur wenige Klicks pro Tick an: so viele Shift-Klicks pro Tick (sinkt auf 1, wenn welche verworfen werden). */
     private static int sentClicks, menuBefore, rounds, soldTotal;
     /** Abstand (Ticks) zwischen zwei Klicks; wird verdoppelt (max 16), wenn der Server Klicks verwirft. */
     private static int moveGap = 2, moveCd, holdSlot = -1;
